@@ -213,7 +213,7 @@ async def api_search_photo(request: Request, file: UploadFile = File(...), text:
         raise HTTPException(503, "Photo search is not available on this server (image model missing). "
                                  "Text search still works.")
     try:
-        img = embed.decode_upload(data)
+        img = await run_in_threadpool(embed.decode_upload, data)
     except embed.PhotoError as e:
         raise HTTPException(422, str(e))
     eng = engine()

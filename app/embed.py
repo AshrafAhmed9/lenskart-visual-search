@@ -10,11 +10,15 @@ Uploaded pictures are only decoded and embedded: whatever text is in the picture
 import hashlib
 import io
 import json
+import re
+import shutil
+import subprocess
+import tempfile
 import threading
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 ROOT = Path(__file__).resolve().parent.parent
 MODEL_DIR = ROOT / "data/models/clip-b32"
@@ -61,27 +65,68 @@ def _sniff(b: bytes):
         return "PNG"
     if b[:4] == b"RIFF" and b[8:12] == b"WEBP":
         return "WEBP"
+    if len(b) >= 12 and b[4:8] == b"ftyp":
+        brands = b[8:32]
+        if any(brand in brands for brand in (b"heic", b"heix", b"hevc", b"hevx", b"heis", b"hevm", b"hevs",
+                                              b"mif1", b"msf1")):
+            return "HEIF"
     return None
 
 
+def _decode_heif(data: bytes) -> Image.Image:
+    """Decode HEIC/HEIF with the local macOS image decoder when Pillow has no plugin."""
+    sips = shutil.which("sips")
+    if not sips:
+        raise PhotoError("This HEIC/HEIF photo can’t be opened here. Save it as JPEG or PNG and try again.")
+    try:
+        with tempfile.TemporaryDirectory(prefix="lenskart-upload-") as temp:
+            source = Path(temp) / "upload.heif"
+            converted = Path(temp) / "upload.jpg"
+            source.write_bytes(data)
+            info = subprocess.run([sips, "-g", "pixelWidth", "-g", "pixelHeight", str(source)],
+                                  capture_output=True, text=True, timeout=5, check=True)
+            width = int(re.search(r"pixelWidth:\s*(\d+)", info.stdout).group(1))
+            height = int(re.search(r"pixelHeight:\s*(\d+)", info.stdout).group(1))
+            if width <= 0 or height <= 0:
+                raise PhotoError("That photo could not be read. Please try another one.")
+            if width * height > MAX_PIXELS:
+                raise PhotoError("This photo has too many pixels. Please use an export under 30 megapixels.")
+            convert = [sips, "-s", "format", "jpeg", "-s", "formatOptions", "88"]
+            if max(width, height) > 4096:
+                convert.extend(["-Z", "4096"])
+            convert.extend([str(source), "--out", str(converted)])
+            subprocess.run(convert,
+                           capture_output=True, timeout=10, check=True)
+            if not converted.is_file() or converted.stat().st_size > MAX_BYTES:
+                raise PhotoError("This photo is still too large after conversion. Save a smaller JPEG and try again.")
+            with Image.open(converted) as im:
+                return _flatten(ImageOps.exif_transpose(im))
+    except PhotoError:
+        raise
+    except (OSError, subprocess.SubprocessError, AttributeError, ValueError, UnidentifiedImageError):
+        raise PhotoError("This HEIC/HEIF photo couldn’t be opened. Save it as a new JPEG or PNG and try again.")
+
+
 def decode_upload(data: bytes) -> Image.Image:
-    """JPEG, PNG or WebP up to 8 MB and 30 megapixels -> RGB image, in memory only."""
+    """Decode JPEG, PNG, WebP or HEIF under the upload bounds; HEIF conversion uses a private temp dir."""
     if not data:
         raise PhotoError("The file is empty.")
     if len(data) > MAX_BYTES:
         raise PhotoError("The photo is larger than 8 MB. Please send a smaller one.")
-    kind = _sniff(data[:16])
+    kind = _sniff(data[:32])
     if not kind:
-        raise PhotoError("Please upload a JPEG, PNG or WebP photo.")
+        raise PhotoError("Image data wasn’t recognized. If you renamed a HEIC file, select the original .heic; otherwise export it as JPEG in Preview (File > Export).")
+    if kind == "HEIF":
+        return _decode_heif(data)
     try:
         im = Image.open(io.BytesIO(data))
         if im.format != kind:
             raise PhotoError("The file does not look like a photo.")
         if im.size[0] * im.size[1] > MAX_PIXELS:
-            raise PhotoError("The photo has too many pixels. Please send one under 30 megapixels.")
+            raise PhotoError("This photo has too many pixels. Please use an export under 30 megapixels.")
         if kind == "JPEG":
             im.draft("RGB", (SIZE * 2, SIZE * 2))  # decode at reduced size
-        return _flatten(im)
+        return _flatten(ImageOps.exif_transpose(im))
     except PhotoError:
         raise
     except (UnidentifiedImageError, OSError, ValueError, SyntaxError, Image.DecompressionBombError):

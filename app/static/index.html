@@ -3,81 +3,191 @@
 <title>Find frames</title>
 <link rel="icon" href="data:,">
 <style>
+:root{color-scheme:light;--ink:#18273e;--navy:#102946;--teal:#147f7b;--muted:#687587;--line:#e0e4e6;--paper:#f6f5f1;--card:#fff;--mist:#eef3f2;--amber:#8d5712}
 *{box-sizing:border-box}
-body{margin:0;font:16px/1.45 system-ui,sans-serif;background:#faf9f7;color:#1d1d1f}
-main{max-width:980px;margin:0 auto;padding:16px}
-h1{font-size:22px;margin:8px 0 4px}p.sub{margin:0 0 14px;color:#555}
-form{display:flex;gap:8px}input[type=text]{flex:1;min-width:0;padding:12px;font-size:16px;border:1px solid #bbb;border-radius:8px}
-button{padding:12px 18px;font-size:16px;border:0;border-radius:8px;background:#1d3557;color:#fff;cursor:pointer}
-button.ghost{background:#fff;color:#1d3557;border:1px solid #1d3557;padding:6px 10px;font-size:14px}
-.ex{margin:10px 0;display:flex;flex-wrap:wrap;gap:6px}.ex a{font-size:14px;padding:4px 10px;border:1px solid #ccc;border-radius:14px;color:#333;text-decoration:none;background:#fff;cursor:pointer}
-details.opts{margin:10px 0}summary{cursor:pointer;color:#1d3557}
-.row{display:flex;flex-wrap:wrap;gap:10px;margin-top:8px}label{font-size:14px;display:flex;flex-direction:column;gap:3px}
-select,input.n{padding:8px;font-size:15px;border:1px solid #bbb;border-radius:6px;width:110px}
-.photo{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:10px 0}#prev{height:56px;border:1px solid #ddd;border-radius:6px;background:#fff}
-.up{display:inline-block;padding:8px 12px;border:1px dashed #1d3557;border-radius:8px;cursor:pointer;background:#fff}
-.up input{position:absolute;width:1px;height:1px;opacity:0}.up:focus-within{outline:2px solid #1d3557}
-#note{margin:14px 0;padding:10px 12px;border-radius:8px;background:#fff3cd;display:none}
-#note.q{background:#e6eef9;border-left:4px solid #1d3557}
-#sum{margin:14px 0;padding:12px;background:#fff;border:1px solid #e3e0da;border-radius:10px;display:none;font-size:15px}
-#sum .l{margin:4px 0}#sum b{display:inline-block;min-width:110px;color:#555;font-weight:600}
-.chip{display:inline-block;padding:2px 9px;margin:2px 4px 2px 0;border-radius:12px;background:#e3f1e7;color:#14502a;font-size:14px}
-.chip.no{background:#f9e3e3;color:#7a1d1d}.chip.soft{background:#fff;border:1px dashed #888;color:#444}
-.l.nc{color:#8a4b00}
-.l.refine{background:#eef3fa;border-left:4px solid #52729b;padding:8px 10px;color:#27384e}
-#meta{color:#666;font-size:13px;margin:8px 0}
-.noimg{width:100%;aspect-ratio:3/2;display:flex;align-items:center;justify-content:center;background:#f3f1ed;color:#777;font-size:13px}
-#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
-.card{background:#fff;border:1px solid #e3e0da;border-radius:10px;overflow:hidden;display:flex;flex-direction:column}
-.card img{width:100%;aspect-ratio:3/2;object-fit:contain;background:#fff}
-.card .b{padding:10px;display:flex;flex-direction:column;gap:6px;flex:1}
-.card h3{font-size:15px;margin:0}.price{font-weight:600}
-.match-status{display:inline-block;font-size:12px;font-weight:700;border-radius:12px;padding:2px 8px;background:#e3f1e7;color:#14502a}.match-status.close{background:#fff1d6;color:#704700}
-.why{margin:0;padding-left:16px;font-size:14px;color:#333}.warn{font-size:13px;color:#8a4b00}
-.act{display:flex;gap:6px;margin-top:auto}.act button.on{background:#1d3557;color:#fff}
-#trace{white-space:pre-wrap;font:12px/1.4 ui-monospace,monospace;background:#fff;border:1px solid #ddd;padding:10px;display:none;overflow:auto}
-a.t{color:#1d3557;cursor:pointer;text-decoration:underline}
-.compare{margin:18px 0;padding:14px;background:#fff;border:1px solid #d9d5cc;border-radius:12px}.compare[hidden]{display:none}.compare-head{display:flex;justify-content:space-between;align-items:center;gap:12px}.compare h2{font-size:20px;margin:0}.compare-actions{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}.compare-actions button{font-size:14px;padding:9px 12px}.compare-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.compare-item{border:1px solid #e3e0da;border-radius:10px;overflow:hidden;min-width:0}.compare-item img{width:100%;height:180px;object-fit:contain;background:#fff}.compare-copy{padding:10px}.compare-copy h3{margin:0 0 5px;font-size:16px}.compare-copy p{margin:4px 0}.save{font-weight:700;color:#14502a}.compare-note{color:#555;font-size:14px}.compare-close{background:#fff;color:#1d3557;border:1px solid #9aa9bb;padding:6px 10px}
-.lock-options{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.lock-options label{display:inline-flex;flex-direction:row;align-items:center;gap:5px;border:1px solid #b8c2ce;border-radius:18px;padding:6px 10px;background:#f7f9fb;cursor:pointer}.lock-options input{width:16px;height:16px}.target-price{display:flex;align-items:center;gap:6px;margin:8px 0;font-size:14px}.target-price input{max-width:130px;padding:7px;border:1px solid #bbb;border-radius:6px;font:inherit}.tradeoffs{margin-top:16px;padding-top:12px;border-top:1px solid #ddd}.tradeoffs[hidden]{display:none}.tradeoffs h3{font-size:17px;margin:0 0 4px}.tradeoff-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:10px;margin-top:8px}.tradeoff-card{border:1px solid #d7c8a4;border-radius:10px;background:#fffaf0;padding:10px}.tradeoff-card p{margin:4px 0}.tradeoff-card .compare-item{background:#fff}.tradeoff-card button.selected{background:#14502a}
-@media(max-width:540px){.compare{padding:10px}.compare-grid{grid-template-columns:1fr}.compare-item img{height:190px}.compare-head{align-items:flex-start}}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.5 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+button,input,select{font:inherit}button{cursor:pointer}
+:focus-visible{outline:3px solid #279993;outline-offset:2px}
+.topbar{height:64px;border-bottom:1px solid #e1e1dc;background:#fff}
+.top-inner{max-width:1320px;height:100%;padding:0 28px;margin:auto;display:flex;align-items:center;justify-content:space-between}
+.brand{display:flex;align-items:center;gap:11px;color:var(--navy);text-decoration:none}.brand svg{width:43px;height:27px}.brand-name{font-weight:800;letter-spacing:.035em;font-size:14px}.brand-note{color:var(--muted);font-size:11px;margin-top:-2px}
+.toplinks{display:flex;gap:20px}.toplinks a{font-size:13px;color:#47566a;text-decoration:none}.toplinks a:hover{color:var(--teal)}
+main{max-width:1320px;margin:auto;padding:0 28px 60px}
+.hero{padding:38px 0 22px}.eyebrow{color:var(--teal);font-size:12px;font-weight:800;letter-spacing:.12em;text-transform:uppercase}
+h1{font:600 clamp(34px,4vw,52px)/1.08 Georgia,"Times New Roman",serif;letter-spacing:-.025em;color:var(--navy);margin:8px 0 10px;text-wrap:balance}
+.sub{font-size:17px;color:#596779;max-width:700px;margin:0}
+.search-panel{background:#fff;border:1px solid var(--line);border-radius:16px;padding:19px;box-shadow:0 12px 35px #14263b0a}
+.search-panel label.main-label{display:block;font-size:13px;font-weight:750;color:#44536a;margin:0 0 7px}
+.search-line{display:flex;gap:10px}
+#q{min-width:0;flex:1;padding:15px 17px;border:1px solid #b8c2cc;border-radius:10px;font-size:18px;color:var(--ink);background:#fff}
+#q::placeholder{color:#8692a0}#q:focus{border-color:var(--teal)}
+.primary{border:0;border-radius:10px;padding:0 22px;background:var(--navy);color:#fff;font-weight:750;min-height:52px}
+.primary:hover{background:#19406a}.primary:disabled{opacity:.65;cursor:wait}
+.search-tools{display:flex;align-items:center;gap:15px;flex-wrap:wrap;margin-top:11px}
+.upload{display:inline-flex;align-items:center;gap:8px;color:var(--navy);font-size:13px;font-weight:650;cursor:pointer}
+.upload svg{width:17px;height:17px}.upload input{position:absolute;width:1px;height:1px;opacity:0}.upload:focus-within{outline:2px solid var(--teal);outline-offset:4px;border-radius:3px}
+.photo-preview{display:flex;align-items:center;gap:8px}.photo-preview img{height:38px;width:48px;object-fit:contain;background:#fff;border:1px solid var(--line);border-radius:6px}#photoStatus{font-size:12px;color:#526273}
+.example-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:15px}
+.example-label{font-size:12px;color:#748194;margin-right:2px}
+.ex{display:flex;gap:7px;flex-wrap:wrap}.ex button{border:1px solid #d5dcdf;background:#fbfcfc;color:#354b61;border-radius:20px;padding:6px 11px;font-size:12px}
+.ex button:hover{border-color:#92b8b4;background:#eef6f4}
+details.opts{margin-top:15px;border-top:1px solid #ecefed;padding-top:12px}
+details.opts>summary{cursor:pointer;color:#29475c;font-size:13px;font-weight:700;list-style:none}
+details.opts>summary::-webkit-details-marker{display:none}
+details.opts>summary:after{content:"＋";margin-left:8px;color:var(--teal)}details.opts[open]>summary:after{content:"−"}
+.row{display:flex;flex-wrap:wrap;gap:13px;margin-top:13px}
+.row label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:#566579;font-weight:650}
+.row select,.row input{min-width:116px;height:38px;border:1px solid #c9d0d5;border-radius:7px;padding:6px 9px;background:#fff;color:var(--ink)}
+#note{display:none;margin:16px 0;padding:12px 15px;border-radius:10px;background:#fff2db;border-left:4px solid #b97a21;color:#60420f}
+#note.q{background:#eef4fa;border-color:#426e9c;color:#243d5b}
+#sum{display:none;margin:20px 0 12px;padding:15px 17px;background:#fff;border:1px solid var(--line);border-radius:12px}
+#sum .l{margin:4px 0;font-size:14px}#sum b{display:inline-block;min-width:115px;color:#657286;font-size:12px;text-transform:uppercase;letter-spacing:.04em}
+.chip{display:inline-block;padding:3px 10px;margin:2px 4px 2px 0;border-radius:16px;background:#e6f1eb;color:#2e5a45;font-size:12px;font-weight:650}
+.chip.no{background:#f8e7e5;color:#873d38}.chip.soft{background:#f2f4f6;border:1px dashed #aab3bd;color:#5d6a79}
+.l.nc{color:#855816}.l.refine{background:#edf5f3;border-left:3px solid var(--teal);padding:9px 12px;margin-top:8px}
+#meta{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;color:#718093;font-size:13px;margin:12px 1px}
+#meta button{border:0;background:none;color:var(--teal);font-size:13px;font-weight:700;text-decoration:underline;padding:3px}
+#grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+.card{background:#fff;border:1px solid #e1e4e4;border-radius:12px;overflow:hidden;display:flex;flex-direction:column;min-width:0;transition:box-shadow .16s ease,border-color .16s ease}
+.card:hover{box-shadow:0 8px 24px #152a4112;border-color:#cbd5d4}
+.card .product-photo{width:100%;height:220px;object-fit:contain;background:#fff;padding:8px}
+.noimg{width:100%;height:220px;display:flex;align-items:center;justify-content:center;background:#f4f3ef;color:#7d8793;font-size:13px}
+.card .b{padding:12px 13px 13px;display:flex;flex-direction:column;gap:7px;flex:1}
+.product-brand{font-size:10px;letter-spacing:.09em;text-transform:uppercase;color:#718093;font-weight:750}
+.card h3{font-size:15px;line-height:1.3;margin:0;color:var(--navy);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:39px}
+.price{font-weight:800;color:var(--navy);font-size:17px;font-variant-numeric:tabular-nums}
+.match-status{align-self:flex-start;font-size:11px;font-weight:750;border-radius:15px;padding:4px 9px;background:#e8f2ec;color:#286044}.match-status.close{background:#fff1db;color:#80520f}
+.caveat{font-size:11px;color:#765319}
+details.why-details{border-top:1px solid #edf0f0;margin-top:2px;padding-top:7px;font-size:12px;color:#526174}
+details.why-details summary{cursor:pointer;font-weight:650;color:#53677b}
+.why-list{margin:7px 0 0;padding-left:18px}.why-list li{margin:3px 0}.warn{font-size:12px;color:#865915}
+.act{display:flex;gap:6px;flex-wrap:wrap;margin-top:auto;padding-top:5px}
+.act button{border:1px solid #d5dde1;background:#fff;color:#344b62;border-radius:6px;padding:5px 8px;font-size:11px}
+.act button:hover{background:#eff4f3;border-color:#99bbb6}.act button.on{background:#e2f0e9;color:#275b43;border-color:#aacbbb}
+.keep-button{border:1px solid #b7c7c6;background:#f4f8f7;color:#174c4b;border-radius:7px;padding:8px 10px;font-size:12px;font-weight:700}
+.keep-button:hover{background:#e8f3f1}
+#feedbackStatus{min-height:18px;color:#39705c;font-size:12px;margin-top:3px}
+#browse{margin:30px 0 0}#browse[hidden]{display:none}
+.section-heading{display:flex;align-items:end;justify-content:space-between;gap:10px;margin:0 0 12px}
+.section-heading h2{font:600 27px/1.15 Georgia,"Times New Roman",serif;color:var(--navy);margin:2px 0 0}
+.section-heading p{font-size:12px;color:#718093;margin:0}
+#browseGrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:15px}
+.browse-card{background:#fff;border:1px solid var(--line);border-radius:13px;overflow:hidden}
+.browse-card img{width:100%;height:220px;object-fit:contain;padding:8px;background:#fff}
+.browse-copy{padding:12px 14px 14px}
+.browse-copy .category{color:var(--teal);font-size:10px;font-weight:800;text-transform:uppercase;letter-spacing:.1em}
+.browse-copy h3{font-size:15px;line-height:1.35;margin:4px 0 5px;color:var(--navy);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.browse-copy .price{font-size:16px}.browse-copy button{margin-top:10px;width:100%}
+#browseStatus{font-size:12px;color:#7a8795;margin:10px 0}
+#trace{white-space:pre-wrap;font:12px/1.5 ui-monospace,SFMono-Regular,monospace;background:#fff;border:1px solid var(--line);border-radius:9px;padding:13px;display:none;overflow:auto;color:#46576c}
+a.t{color:var(--teal);font-weight:700;text-decoration:underline}
+.compare{margin:18px 0;padding:17px;background:#fff;border:1px solid #d7dfdf;border-radius:14px;box-shadow:0 8px 24px #152a410a}.compare[hidden]{display:none}
+.compare-head{display:flex;justify-content:space-between;align-items:center;gap:12px}.compare h2{font:600 25px/1.2 Georgia,"Times New Roman",serif;color:var(--navy);margin:0}
+.compare-actions{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}.compare-actions button{font-size:13px;padding:9px 13px}
+.compare-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.compare-item{border:1px solid #e2e6e5;border-radius:10px;overflow:hidden;min-width:0;background:#fff}
+.compare-item img{width:100%;height:180px;object-fit:contain;background:#fff}
+.compare-copy{padding:10px}.compare-copy h3{margin:0 0 5px;font-size:15px;color:var(--navy)}
+.compare-copy p{margin:4px 0;font-size:13px}.save{font-weight:800;color:#246443}
+.compare-note{color:#5f6f81;font-size:13px}.compare-close{background:#fff;color:#1d3557;border:1px solid #aab9c4;padding:7px 11px;border-radius:7px}
+.lock-options{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0;border:0;padding:0}
+.lock-options legend{font-size:12px;font-weight:700;color:#566579;margin-bottom:6px}
+.lock-options label{display:inline-flex;flex-direction:row;align-items:center;gap:6px;border:1px solid #d5dfe0;border-radius:18px;padding:6px 10px;background:#f8faf9;cursor:pointer}
+.lock-options input{width:15px;height:15px;accent-color:var(--teal)}
+.target-price{display:flex;align-items:center;gap:6px;margin:8px 0;font-size:13px;color:#58687a}
+.target-price input{max-width:120px;padding:7px;border:1px solid #c8d0d6;border-radius:7px;font:inherit}
+.tradeoffs{margin-top:15px;padding-top:13px;border-top:1px solid var(--line)}.tradeoffs[hidden]{display:none}
+.tradeoffs h3{font:600 19px Georgia,serif;color:var(--navy);margin:0 0 5px}
+.tradeoff-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:10px;margin-top:8px}
+.tradeoff-card{border:1px solid #e7d4ae;border-radius:10px;background:#fffaf1;padding:10px}
+.tradeoff-card p{margin:4px 0;font-size:13px}.tradeoff-card .compare-item{background:#fff}.tradeoff-card button{margin-top:8px}
+.tradeoff-card button.selected{background:#246443;color:#fff}
+@media(max-width:1040px){#grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:760px){main{padding:0 18px 44px}.top-inner{padding:0 18px}.hero{padding:29px 0 18px}#grid{grid-template-columns:repeat(2,minmax(0,1fr))}.card .product-photo,.noimg{height:190px}}
+@media(max-width:560px){.topbar{height:58px}.top-inner{padding:0 14px}.toplinks{gap:12px}.toplinks a{font-size:11px}.brand-note{display:none}main{padding:0 14px 36px}.hero{padding:23px 0 15px}h1{font-size:35px}.sub{font-size:15px}.search-panel{padding:13px;border-radius:13px}.search-line{display:grid;grid-template-columns:1fr}.primary{min-height:48px}#q{font-size:16px;padding:13px}.search-tools{margin-top:9px}.example-row{align-items:flex-start}.example-label{width:100%}.row{gap:9px}.row label{flex:1;min-width:calc(50% - 8px)}.row select,.row input{width:100%;min-width:0}.section-heading{align-items:flex-start;flex-direction:column}#browseGrid{grid-template-columns:1fr;gap:11px}.browse-card{display:grid;grid-template-columns:40% 1fr;align-items:center}.browse-card img{height:150px}.browse-copy{padding:10px}.browse-copy button{margin-top:7px;padding:8px}.section-heading h2{font-size:24px}#grid{grid-template-columns:1fr 1fr;gap:9px}.card .product-photo,.noimg{height:145px}.card .b{padding:9px;gap:5px}.card h3{font-size:13px;min-height:34px}.product-brand{font-size:9px}.price{font-size:15px}.act{gap:4px}.act button{padding:5px 6px;font-size:10px}.keep-button{padding:7px 6px;font-size:11px}.compare{padding:12px;margin:16px 0}.compare-grid{grid-template-columns:1fr}.compare-item img{height:165px}.compare-head{align-items:flex-start}.compare-actions button{flex:1;min-width:112px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.card{transition:none}}
 </style>
+<header class="topbar"><div class="top-inner">
+<a class="brand" href="/" aria-label="Lenskart frame finder">
+<svg viewBox="0 0 80 48" role="img" aria-label="Glasses"><path d="M8 17h12l3 18c1 6 5 9 12 9s11-4 12-11l2-16h12l3 16c1 7 5 11 12 11s11-3 12-9l3-18" fill="none" stroke="#147f7b" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 17h24m24 0h24M47 17h5" fill="none" stroke="#102946" stroke-width="3" stroke-linecap="round"/></svg>
+<span><span class="brand-name">LENSKART</span><span class="brand-note">Frame finder</span></span></a>
+<nav class="toplinks"><a href="#browse">Browse frames</a><a href="#fit">Fit & prescription</a></nav></div></header>
 <main>
-<h1>Describe the glasses you want</h1>
-<p class="sub">Say it in your own words. You can include what you do not want, for example &ldquo;not black&rdquo;.</p>
-<form id="f"><input type="text" id="q" placeholder="thin metal frames, not black, for a small face (or: like this, but clear)" autofocus aria-label="Describe the frames"><button>Search</button></form>
-<div class="photo"><label class="up">Or search with a photo of glasses (tap to choose)<input type="file" id="pic" accept="image/jpeg,image/png,image/webp"></label>
-<img id="prev" alt="" hidden><button type="button" class="ghost" id="clr" hidden>Remove photo</button></div>
-<div class="ex" id="ex"></div>
-<details class="opts"><summary>Add your face shape, frame size or prescription (optional)</summary>
-<div class="row">
+<section class="hero"><div class="eyebrow">Find your fit</div><h1>Frames that feel like you.</h1><p class="sub">Tell us what you have in mind. Start with a colour, shape or detail and we’ll find frames that match.</p></section>
+<form id="f" class="search-panel">
+<label class="main-label" for="q">What kind of frames are you looking for?</label>
+<div class="search-line"><input type="text" id="q" name="query" maxlength="500" placeholder="Try “soft pastel frames, not black”" aria-label="Describe the frames" autocomplete="off"><button class="primary" type="submit">Find my frames</button></div>
+<div class="search-tools"><label class="upload"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0L7 9m5-5 5 5M5 14v5h14v-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Search with a photo</span><input type="file" id="pic" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif" aria-label="Choose a glasses photo"></label><div class="photo-preview"><img id="prev" alt="Selected photo preview" hidden><span id="photoStatus" role="status" aria-live="polite"></span><button type="button" class="ghost" id="clr" hidden>Remove photo</button></div></div>
+<div class="example-row"><span class="example-label">Try a search</span><div class="ex" id="ex"></div></div>
+<details class="opts" id="fit"><summary>Fit & prescription details (optional)</summary><div class="row">
 <label>Face shape<select id="face"><option value="">Not sure</option><option>round</option><option>square</option><option>oval</option><option>heart</option><option>oblong</option></select></label>
-<label>Frame size<select id="size"><option value="">Any</option><option>small</option><option>medium</option><option>large</option></select></label>
-<label>Sphere (power)<input class="n" id="sph" inputmode="decimal" placeholder="-4.5"></label>
-<label>Cylinder<input class="n" id="cyl" inputmode="decimal" placeholder="-1.0"></label>
-<label>Axis (1-180)<input class="n" id="axis" inputmode="numeric" placeholder="90"></label>
+<label>Frame size<select id="size"><option value="">Any size</option><option>small</option><option>medium</option><option>large</option></select></label>
+<label>Sphere<input class="n" id="sph" name="sphere" inputmode="decimal" placeholder="e.g. −4.5" autocomplete="off"></label>
+<label>Cylinder<input class="n" id="cyl" name="cylinder" inputmode="decimal" placeholder="e.g. −1.0" autocomplete="off"></label>
+<label>Axis<input class="n" id="axis" name="axis" inputmode="numeric" placeholder="1–180" autocomplete="off"></label>
 </div></details>
-<div id="note"></div><div id="sum"></div><div id="meta"></div><div id="grid"></div><section class="compare" id="compare" hidden aria-labelledby="compareTitle"><div class="compare-head"><h2 id="compareTitle">Keep this shape</h2><button class="compare-close" type="button" id="compareClose">Close</button></div><p class="compare-note" id="compareIntro">Choose one change to compare options.</p><div class="compare-actions" role="group" aria-label="Choose a comparison"><button type="button" data-change="cheaper">Lower price</button><button type="button" data-change="pastel">Pastel colour</button><button type="button" data-change="clearer">More transparent</button></div><fieldset class="lock-options" id="lockOptions"><legend>Keep the parts you like</legend><label><input type="checkbox" data-lock="colour" checked> <span id="lockColour">Keep colour</span></label><label><input type="checkbox" data-lock="material" checked> <span id="lockMaterial">Keep material</span></label><label><input type="checkbox" data-lock="rim" checked> <span id="lockRim">Keep rim</span></label></fieldset><label class="target-price">Aim for a price (optional) ₹<input type="number" id="targetPrice" min="0" step="1" inputmode="numeric" aria-label="Target price in rupees"></label><div id="compareState" aria-live="polite"></div><div class="compare-grid" id="compareGrid"></div><section class="tradeoffs" id="tradeoffs" hidden aria-labelledby="tradeoffTitle"><h3 id="tradeoffTitle">Possible compromises</h3><p class="compare-note">These do not meet every selected preference. Compare one side by side; your search constraints remain intact.</p><div class="tradeoff-list" id="tradeoffList"></div><section id="tradeoffCompare" hidden aria-labelledby="tradeoffCompareTitle"><h4 id="tradeoffCompareTitle" tabindex="-1">Selected compromise</h4><p id="tradeoffExplanation"></p><div class="compare-grid" id="tradeoffCompareGrid"></div></section><p id="tradeoffSelected" aria-live="polite"></p></section></section><pre id="trace"></pre>
+</form>
+<div id="note" role="status" aria-live="polite"></div><div id="sum"></div><div id="meta"></div>
+<section class="compare" id="compare" hidden aria-labelledby="compareTitle"><div class="compare-head"><div><div class="eyebrow">Keep what you like</div><h2 id="compareTitle">Keep this shape</h2></div><button class="compare-close" type="button" id="compareClose">Close</button></div><p class="compare-note" id="compareIntro">Choose one change to compare options.</p><div class="compare-actions" role="group" aria-label="Choose a comparison"><button type="button" data-change="cheaper" class="ghost">Lower price</button><button type="button" data-change="pastel" class="ghost">Pastel colour</button><button type="button" data-change="clearer" class="ghost">More transparent</button></div><fieldset class="lock-options" id="lockOptions"><legend>Keep the parts you like</legend><label><input type="checkbox" data-lock="colour" checked> <span id="lockColour">Keep colour</span></label><label><input type="checkbox" data-lock="material" checked> <span id="lockMaterial">Keep material</span></label><label><input type="checkbox" data-lock="rim" checked> <span id="lockRim">Keep rim</span></label></fieldset><label class="target-price">Aim for a price (optional) ₹<input type="number" id="targetPrice" name="target_price" min="0" step="1" inputmode="numeric" aria-label="Target price in rupees" autocomplete="off"></label><div id="compareState" aria-live="polite"></div><div class="compare-grid" id="compareGrid"></div><section class="tradeoffs" id="tradeoffs" hidden aria-labelledby="tradeoffTitle"><h3 id="tradeoffTitle">Possible compromises</h3><p class="compare-note">These do not meet every selected preference. Compare one side by side; your search constraints remain intact.</p><div class="tradeoff-list" id="tradeoffList"></div><section id="tradeoffCompare" hidden aria-labelledby="tradeoffCompareTitle"><h4 id="tradeoffCompareTitle" tabindex="-1">Selected compromise</h4><p id="tradeoffExplanation"></p><div class="compare-grid" id="tradeoffCompareGrid"></div></section><p id="tradeoffSelected" aria-live="polite"></p></section></section>
+<div id="feedbackStatus" aria-live="polite"></div><div id="grid" aria-live="polite"></div>
+<section id="browse" aria-labelledby="browseTitle"><div class="section-heading"><div><div class="eyebrow">From the catalogue</div><h2 id="browseTitle">Browse a few starting points</h2></div><p>Real frames, real photos. Pick a style to search.</p></div><div id="browseStatus" aria-live="polite">Finding a few frames…</div><div id="browseGrid"></div></section>
+<pre id="trace"></pre>
 </main>
 <script>
 const $=id=>document.getElementById(id);
-const EX=["not black, thin metal, small face","clear pastel frames, a bit squarish, for my round face","kala nahi, patla metal ka frame, chhota face","red cat eye frames","gold or silver, no acetate, under 3000"];
+const EX=["soft pastel frames, not black","red cat eye frames","thin metal, small face"];
+const CURATED=[{title:"Fine metal",query:"thin metal frames"},{title:"Clear & crystal",query:"clear frames"},{title:"Cat eye",query:"cat eye frames"}];
 let sid=localStorage.sid||(localStorage.sid="web-"+Math.random().toString(36).slice(2,12));
 let run=null,lastSearch=null,compareAnchor=null,compareSeq=0,currentTradeoffs=[],currentCompareChange=null;
-$("ex").innerHTML=EX.map(t=>`<a>${t}</a>`).join("");
-$("ex").onclick=e=>{if(e.target.tagName=="A"){$("q").value=e.target.textContent;go()}};
-$("pic").onchange=()=>{const f=$("pic").files[0];$("prev").hidden=$("clr").hidden=!f;if(f)$("prev").src=URL.createObjectURL(f)};
-$("clr").onclick=()=>{$("pic").value="";$("prev").hidden=$("clr").hidden=true};
+$("ex").innerHTML=EX.map(t=>'<button type="button">'+t+'</button>').join("");
+$("ex").onclick=e=>{const b=e.target.closest("button");if(b){$("q").value=b.textContent;go()}};
+$("pic").onchange=()=>{const f=$("pic").files[0],prev=$("prev");prev.hidden=$("clr").hidden=!f;$("photoStatus").textContent=f?"Photo selected. It will be prepared when you search.":"";if(prev.dataset.url)URL.revokeObjectURL(prev.dataset.url);delete prev.dataset.url;if(f){prev.onerror=()=>{prev.hidden=true};prev.src=URL.createObjectURL(f);prev.dataset.url=prev.src}};
+$("clr").onclick=()=>{$("pic").value="";if($("prev").dataset.url)URL.revokeObjectURL($("prev").dataset.url);$("prev").hidden=$("clr").hidden=true;$("prev").removeAttribute("src");$("photoStatus").textContent=""};
 $("f").onsubmit=e=>{e.preventDefault();go()};
 const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const money=v=>Number.isFinite(Number(v))?new Intl.NumberFormat("en-IN",{style:"currency",currency:"INR",maximumFractionDigits:0}).format(Number(v)):"Price unavailable";
 function rx(){const s=$("sph").value.trim(),c=$("cyl").value.trim(),a=$("axis").value.trim();
  if(!s&&!c&&!a)return null;const d={};if(s)d.sph=parseFloat(s);if(c)d.cyl=parseFloat(c);if(a)d.axis=parseFloat(a);return {right:d,left:{...d}}}
+const PHOTO_MAX_BYTES=8*1024*1024,PHOTO_MAX_SOURCE_BYTES=32*1024*1024,PHOTO_MAX_SOURCE_PIXELS=60000000,PHOTO_MAX_PIXELS=12000000,PHOTO_MAX_EDGE=4096;
+function readUploadImage(file){
+ if(window.createImageBitmap)return createImageBitmap(file).then(bitmap=>({image:bitmap,width:bitmap.width,height:bitmap.height,close:()=>bitmap.close()}));
+ return new Promise((resolve,reject)=>{const url=URL.createObjectURL(file),img=new Image();img.onload=()=>{URL.revokeObjectURL(url);resolve({image:img,width:img.naturalWidth,height:img.naturalHeight,close:()=>{}})};img.onerror=()=>{URL.revokeObjectURL(url);reject(new Error("decode"))};img.src=url});
+}
+function canvasBlob(canvas,quality){return new Promise(resolve=>canvas.toBlob(resolve,"image/jpeg",quality))}
+async function preparePhoto(file){
+ const name=(file.name||"").toLowerCase(),type=(file.type||"").toLowerCase(),heif=/\.(heic|heif)$/.test(name)||type==="image/heic"||type==="image/heif"||type==="image/heic-sequence"||type==="image/heif-sequence";
+ const known=/\.(jpe?g|png|webp|heic|heif)$/.test(name)||["image/jpeg","image/png","image/webp","image/heic","image/heif","image/heic-sequence","image/heif-sequence"].includes(type);
+ if(!known)throw new Error("Choose a JPEG, PNG, WebP or HEIC photo.");
+ if(file.size>PHOTO_MAX_SOURCE_BYTES)throw new Error("This photo is over 32 MB. Export a smaller JPEG or PNG and try again.");
+ let decoded;
+ try{decoded=await readUploadImage(file)}catch(_){
+  if(file.size<=PHOTO_MAX_BYTES)return file; // The server validates bytes and may have a native HEIC decoder.
+  if(file.size>PHOTO_MAX_BYTES)throw new Error("This photo is too large for this browser to resize. Export a JPEG or PNG under 8 MB and try again.");
+  throw new Error("This photo couldn’t be opened in the browser. Save or export it as a JPEG or PNG and try again.");
+ }
+ try{
+  const {image,width,height}=decoded,pixels=width*height,needs=heif||file.size>PHOTO_MAX_BYTES||pixels>PHOTO_MAX_PIXELS||Math.max(width,height)>PHOTO_MAX_EDGE;
+  if(!needs)return file;
+  if(!width||!height||pixels>PHOTO_MAX_SOURCE_PIXELS)throw new Error("This photo has too many pixels for this browser. Export a smaller JPEG or PNG and try again.");
+  let scale=Math.min(1,PHOTO_MAX_EDGE/Math.max(width,height),Math.sqrt(PHOTO_MAX_PIXELS/pixels));
+  const canvas=document.createElement("canvas"),ctx=canvas.getContext("2d");if(!ctx)throw new Error("This browser can’t prepare the photo. Save it as a smaller JPEG and try again.");
+  for(let attempt=0;attempt<4;attempt++){
+   canvas.width=Math.max(1,Math.round(width*scale));canvas.height=Math.max(1,Math.round(height*scale));ctx.fillStyle="#fff";ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(image,0,0,canvas.width,canvas.height);
+   const blob=await canvasBlob(canvas,[0.9,0.84,0.78,0.72][attempt]);if(!blob)throw new Error("This browser couldn’t prepare the photo. Save it as a JPEG and try again.");
+   if(blob.size<=PHOTO_MAX_BYTES)return new File([blob],"photo-search.jpg",{type:"image/jpeg",lastModified:Date.now()});
+   scale*=0.82;
+  }
+  throw new Error("This photo is still larger than 8 MB after resizing. Choose a smaller image and try again.");
+ }finally{decoded.close()}
+}
 const LBL={price_max:v=>"under Rs "+Math.round(v[0]),price_min:v=>"over Rs "+Math.round(v[0]),size:v=>v.join(" or ")+" size",
  gender:v=>"for "+v.join(" or "),rim:v=>v.join(" or ")+" rim",pastel:v=>v[0]=="yes"?"pastel":"not pastel",transparency:v=>v.join(" or "),
  thickness:v=>v.join(" or ")+" frame",kind:v=>v.map(x=>x=="eyeframe"?"eyeglasses":x).join(" or "),shape_blend:v=>"between "+v.join(" and ")};
 const lab=c=>(LBL[c.field]?LBL[c.field](c.values):c.values.join(" or ")).replace(/_/g," ");
 const chip=(c,cls)=>`<span class="chip ${cls||""}">${cls=="no"?"not ":""}${esc(lab(c))}</span>`;
 function summary(r){
- const p=r.parsed,must=p.must||[],avoid=p.avoid||[],pref=p.prefer||[];
+ const p=r.parsed||{},must=p.must||[],avoid=p.avoid||[],pref=p.prefer||[];
  if((!r.results.length||(!must.length&&!avoid.length&&!pref.length&&!r.face_shape))&&!r.refinement){$("sum").style.display="none";return}
  let h=`<div class="l"><b>You asked for</b>${must.map(c=>chip(c)).join("")}${avoid.map(c=>chip(c,"no")).join("")}${pref.map(c=>chip(c,"soft")).join("")}${r.face_shape?`<span class="chip soft">${esc(r.face_shape)} face</span>`:""}</div>`;
  const exact=r.no_match?0:r.results.filter(c=>!c.close_match).length,close=r.results.length-exact;
@@ -86,48 +196,64 @@ function summary(r){
   (close?`${close} close match${close===1?"":"es"} shown; each misses one or more conditions.`:"")+`</div>`;}
  if(r.refinement){const now=[must.map(lab).join(", "),avoid.length?"not "+avoid.map(lab).join(" or "):"",pref.length?"prefers "+pref.map(lab).join(", "):"",r.face_shape?`${r.face_shape} face`:""] .filter(Boolean).join(", ");
   h+=`<div class="l refine"><b>What changed</b>${now?`Now looking for ${esc(now)}. `:"Your search has been adjusted. "}${exact} exact match${exact===1?"":"es"}, ${close} close alternative${close===1?"":"s"}${r.no_match?"; these are relaxed alternatives, not exact matches":""}.</div>`;}
- const fields0=[...new Set(r.results.flatMap(c=>c.warnings.map(w=>(w.match(/^(\w+(?: \w+)?): not confirmed from photo/)||[])[1]).filter(Boolean)))];
- const un=(r.unavailable||[]);const fields=fields0.filter(f=>!un.includes(f));
- if(fields.length||un.length){h+=`<div class="l nc"><b>Not confirmed</b>`+
-  (fields.length?`${esc(fields.join(", "))}: taken from the catalogue text, not checked on the photo. `:"")+
-  (un.length?`${esc(un.join(", "))}: cannot be checked yet, so it only changes the order.`:"")+`</div>`}
+ const un=(r.unavailable||[]);if(un.length)h+='<div class="l nc">Some details can’t be confirmed from photos yet. They only affect ranking.</div>';
  $("sum").innerHTML=h;$("sum").style.display="block";
 }
 async function go(){
- const text=$("q").value.trim();const file=$("pic").files[0];if(!text&&!file)return;
- $("note").style.display="none";$("note").className="";$("sum").style.display="none";$("meta").textContent="Searching...";$("grid").innerHTML="";$("trace").style.display="none";$("ex").style.display="none";
+ const text=$("q").value.trim(),file=$("pic").files[0];if(!text&&!file)return;
+ $("note").style.display="none";$("note").className="";$("sum").style.display="none";$("meta").textContent="Searching…";$("grid").innerHTML="";$("grid").setAttribute("aria-busy","true");$("trace").style.display="none";$("browse").hidden=true;$("feedbackStatus").textContent="";closeCompare();
  const body={text,shopper_id:sid,face_shape:$("face").value||null,size:$("size").value||null,rx:rx()};
- let r;try{let res;
-  if(file){const fd=new FormData();fd.append("file",file);fd.append("text",text);fd.append("shopper_id",sid);
-   if(body.face_shape)fd.append("face_shape",body.face_shape);if(body.size)fd.append("size",body.size);if(body.rx)fd.append("rx",JSON.stringify(body.rx));
-   res=await fetch("/api/search/photo",{method:"POST",body:fd})}
+ $("f").querySelector('[type="submit"]').disabled=true;
+ try{
+  let res;
+  if(file){$("meta").textContent="Preparing photo…";const photo=await preparePhoto(file),fd=new FormData();fd.append("file",photo);fd.append("text",text);fd.append("shopper_id",sid);if(body.face_shape)fd.append("face_shape",body.face_shape);if(body.size)fd.append("size",body.size);if(body.rx)fd.append("rx",JSON.stringify(body.rx));$("meta").textContent="Searching…";res=await fetch("/api/search/photo",{method:"POST",body:fd})}
   else res=await fetch("/api/search",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
-  if(!res.ok){let m="Something went wrong ("+res.status+"). Try a shorter request.";try{const j=await res.json();if(typeof j.detail=="string")m=j.detail}catch(_){}
-   $("meta").textContent="";$("note").textContent=m;$("note").style.display="block";return}r=await res.json()}
- catch(e){$("meta").textContent="Could not reach the server.";return}
- run=r.run_id;lastSearch=r;closeCompare();
- {let u=$("unk");if(!u){u=document.createElement("p");u.id="unk";u.style.cssText="margin:6px 0 0;font-size:13px;color:#687587";$("f").after(u)}const w=r.unrecognised||[];u.textContent=w.length?"Didn't recognise: "+w.join(", ")+". Showing results without it.":""}
- if(r.clarify){$("note").className="q";$("note").innerHTML="<b>One question first.</b> "+esc(r.clarify)+"<br><small>Change your request or the numbers above, then search again.</small>";$("note").style.display="block";$("meta").textContent="";return}
- summary(r);
- if(r.no_match&&!r.results.length){const all=[...(r.parsed.must||[]).map(c=>chip(c)),...(r.parsed.avoid||[]).map(c=>chip(c,"no"))].join("");
-  $("note").innerHTML="<b>No frames match all of that.</b> "+all+"<br><small>Try removing one of these and search again.</small>";$("note").style.display="block"}
- else if(r.message&&!(r.unavailable&&r.unavailable.length&&r.results.length&&/^Can't check/.test(r.message))){$("note").textContent=r.message;$("note").style.display="block"}
- $("meta").innerHTML=`${r.results.length} frames &middot; ${r.timing_ms} ms &middot; <a class="t" onclick="showTrace()">How was this found?</a>`;
- $("grid").innerHTML=r.results.map(card).join("");
+  if(!res.ok){let m="We couldn’t search right now. Try again.";try{const j=await res.json();if(typeof j.detail==="string")m=j.detail}catch(_){};throw new Error(m)}
+  const r=await res.json();run=r.run_id;lastSearch=r;
+  {let u=$("unk");if(!u){u=document.createElement("p");u.id="unk";u.style.cssText="margin:6px 0 0;font-size:13px;color:#687587";$("f").after(u)}const w=r.unrecognised||[];u.textContent=w.length?"Didn't recognise: "+w.join(", ")+". Showing results without it.":""}
+  if(r.clarify){$("note").className="q";$("note").innerHTML="<b>One quick question.</b> "+esc(r.clarify)+"<br><small>Adjust your request or the fit details, then search again.</small>";$("note").style.display="block";$("meta").textContent="";$("browse").hidden=false;return}
+  summary(r);
+  if(r.photo_unmatched&&!r.results.length){const all=[...(r.parsed.must||[]).map(c=>chip(c)),...(r.parsed.avoid||[]).map(c=>chip(c,"no"))].join(""),reason=r.message||"I couldn’t find glasses in that photo.";const hint=text?"Your text request was still applied. Adjust it, or try a clear front view cropped around the glasses.":"Try a clear front view cropped around the glasses, or search by describing the frames.";$("note").innerHTML="<b>"+esc(reason)+"</b> "+all+"<br><small>"+esc(hint)+"</small>";$("note").style.display="block"}
+  else if(r.no_match&&!r.results.length){const all=[...(r.parsed.must||[]).map(c=>chip(c)),...(r.parsed.avoid||[]).map(c=>chip(c,"no"))].join("");$("note").innerHTML="<b>No frames meet every detail yet.</b> "+all+"<br><small>Try removing one condition, or browse the catalogue below.</small>";$("note").style.display="block"}
+  else if(r.message&&!(r.unavailable&&r.unavailable.length&&r.results.length&&/^Can't check/.test(r.message))){$("note").textContent=r.message;$("note").style.display="block"}
+  $("meta").innerHTML="<span>"+r.results.length+" frames · "+Math.round(r.timing_ms||0)+" ms</span><span><button type=\"button\" id=\"traceBtn\">Why these frames?</button><button type=\"button\" id=\"returnBrowse\">Browse starting points</button></span>";
+  $("traceBtn").onclick=showTrace;$("returnBrowse").onclick=showBrowse;
+  $("grid").innerHTML=r.results.map(card).join("");
+ }catch(e){$("meta").textContent="";$("note").textContent=e.message||"We couldn’t reach the catalogue. Try again.";$("note").style.display="block";$("browse").hidden=false}
+ finally{$("grid").removeAttribute("aria-busy");$("f").querySelector('[type="submit"]').disabled=false}
 }
-function img(c){return c.photo?`<img src="${esc(c.photo)}" alt="${esc(c.name)}" loading="lazy" onerror="if(!this.dataset.t&&'${esc(c.photo_fallback||"")}'){this.dataset.t=1;this.src='${esc(c.photo_fallback||"")}'}else{this.outerHTML='<div class=noimg>No photo available</div>'}">`:`<div class="noimg">No photo available</div>`}
+let browseSeq=0;
+async function loadBrowse(){
+ const seq=++browseSeq;$("browseStatus").textContent="Finding frames from the catalogue…";$("browseGrid").innerHTML="";
+ let groups=[];
+ try{const res=await fetch("/api/browse");if(!res.ok)throw new Error("Browse unavailable");const data=await res.json();groups=data.items||[]}
+ catch(_){if(seq===browseSeq)$("browseStatus").textContent="Browse photos are unavailable right now.";return}
+ if(seq!==browseSeq)return;
+ const found=groups.filter(x=>x.item&&x.item.photo);
+ if(!found.length){$("browseStatus").textContent="Browse photos are unavailable right now.";return}
+ $("browseStatus").textContent="";
+ $("browseGrid").innerHTML=found.map(({title,query,item})=>'<article class="browse-card">'+img(item)+'<div class="browse-copy"><div class="category">'+esc(title)+'</div><h3>'+esc(item.name||"Eyeglass frames")+'</h3><div class="price">'+money(item.price)+'</div><button type="button" class="keep-button" data-browse-query="'+esc(query)+'">Search this style</button></div></article>').join("");
+}
+function showBrowse(){closeCompare();$("browse").hidden=false;$("sum").style.display="none";$("note").style.display="none";$("meta").textContent="";$("grid").innerHTML="";$("trace").style.display="none";$("q").focus();$("browse").scrollIntoView({behavior:"smooth",block:"start"})}
+$("browseGrid").addEventListener("click",e=>{const b=e.target.closest("[data-browse-query]");if(b){$("q").value=b.dataset.browseQuery;go()}});
+function img(c){return c.photo?'<img class="product-photo" width="360" height="220" src="'+esc(c.photo)+'" alt="'+esc(c.name||"Eyeglass frames")+'" loading="lazy">':'<div class="noimg">Photo unavailable</div>'}
 function card(c){
- const nc=[],other=[];c.warnings.forEach(w=>{const m=w.match(/^(\w+(?: \w+)?): not confirmed from photo/);m?nc.push(m[1]):other.push(w)});
- const why=c.why.filter(w=>!/^Not confirmed/i.test(w));
+ const warnings=c.warnings||[],why=(c.why||[]).filter(w=>!/^Not confirmed/i.test(w));
  const isClose=!!c.close_match||!!lastSearch?.no_match;
- return `<div class="card ${isClose?"is-close":""}" data-id="${esc(c.product_id)}">${img(c)}
-<div class="b"><h3>${esc(c.name)}</h3><span class="match-status ${isClose?"close":""}">${isClose?"Close match":"Exact match"}</span><div class="price">Rs ${Math.round(c.price||0)}</div><div style="font-size:13px;color:#555">${esc(c.brand)} &middot; ${esc((c.shape||"").replace("_"," "))} &middot; ${esc(c.colour||"")}</div>
-<ul class="why">${why.map(w=>`<li>${esc(w)}</li>`).join("")}</ul>
-${nc.length?`<div class="warn">&#9888; Not confirmed from photo: ${esc(nc.join(", "))}</div>`:""}${other.map(w=>`<div class="warn">&#9888; ${esc(w)}</div>`).join("")}
-<button class="ghost" type="button" data-compare="${esc(c.product_id)}">Keep this shape</button>
-<div class="act"><button class="ghost" onclick="fb(this,'like')">Like</button><button class="ghost" onclick="fb(this,'reject')">Not for me</button><button class="ghost" onclick="fb(this,'wrong')">Report wrong</button></div></div></div>`}
+ const details=[...why,...warnings];
+ const shape=(c.shape||"").replace(/_/g," ");
+ const sub=[c.brand,shape,c.colour].filter(Boolean).map(esc).join(" · ");
+ return '<article class="card '+(isClose?'is-close':'')+'" data-id="'+esc(c.product_id)+'">'+img(c)+
+ '<div class="b"><div class="product-brand">'+esc(c.brand||"Lenskart frames")+'</div><h3>'+esc(c.name||"Eyeglass frames")+'</h3><div class="price">'+money(c.price)+'</div>'+(sub?'<div class="product-brand">'+sub+'</div>':'')+
+ '<span class="match-status '+(isClose?'close':'')+'">'+(isClose?'Close alternative':'Exact match')+'</span>'+
+ (warnings.length?'<p class="caveat">Some details aren’t confirmed from the photo.</p>':'')+
+ (details.length?'<details class="why-details"><summary>Why this result</summary><ul class="why-list">'+details.map(w=>'<li>'+esc(w)+'</li>').join('')+'</ul></details>':'')+
+ '<button class="keep-button" type="button" data-compare="'+esc(c.product_id)+'">Keep this shape</button>'+
+ '<div class="act"><button type="button">Like</button><button type="button">Not for me</button><button type="button">Report issue</button></div></div></article>'
+}
 let compareReturn=null;
-$("grid").addEventListener("click",e=>{const b=e.target.closest("[data-compare]");if(b)openCompare(b.dataset.compare,b)});
+document.addEventListener("error",e=>{const img=e.target;if(!img.matches("img.product-photo"))return;const ph=document.createElement("div");ph.className="noimg";ph.textContent="Photo unavailable";img.replaceWith(ph)},true);
+$("grid").addEventListener("click",e=>{const fbButton=e.target.closest(".act button");if(fbButton){const label=fbButton.textContent;fb(fbButton,label==="Like"||label==="Liked"?"like":label.startsWith("Not")?"reject":"wrong");return}const b=e.target.closest("[data-compare]");if(b)openCompare(b.dataset.compare,b)});
 $("compareClose").onclick=closeCompare;
 document.addEventListener("keydown",e=>{if(e.key==="Escape"&&!$("compare").hidden)closeCompare()});
 document.querySelectorAll(".compare-actions [data-change]").forEach(b=>b.onclick=()=>loadAlternatives(b.dataset.change));
@@ -138,15 +264,17 @@ function closeCompare(){if(!$("compare"))return;$("compare").hidden=true;$("comp
 function openCompare(id,button){const anchor=lastSearch?.results?.find(x=>String(x.product_id)===String(id));if(!anchor)return;compareAnchor=anchor;currentCompareChange=null;compareReturn=button||document.querySelector('[data-compare="'+CSS.escape(String(id))+'"]');$("compare").hidden=false;$("compareIntro").textContent="Choose one change to compare options.";$("compareGrid").innerHTML=compareCard(anchor,true);$("compareState").textContent="Choose one change to see alternatives.";$("tradeoffs").hidden=true;$("tradeoffList").innerHTML="";$("tradeoffCompare").hidden=true;$("tradeoffCompareGrid").innerHTML="";$("tradeoffSelected").textContent="";$("targetPrice").value="";document.querySelectorAll("[data-lock]").forEach(x=>{x.checked=true;x.disabled=false});["colour","material","rim"].forEach(k=>{const s=$("lock"+k[0].toUpperCase()+k.slice(1));s.textContent="Keep "+k});$("compare").scrollIntoView({behavior:"smooth",block:"start"})}
 function currentConstraints(){const p=lastSearch?.parsed||{};const all=[...(p.must||[]),...(p.prefer||[])];const val=f=>all.find(c=>c.field===f)?.values?.[0];const price=val("price_max");const size=$("size").value||val("size")||null;const avoid=(p.avoid||[]).filter(c=>c.field==="colour").flatMap(c=>c.values||[]);const target=Number($("targetPrice").value);const locks=[...document.querySelectorAll("[data-lock]:checked")].filter(x=>!x.disabled).map(x=>x.dataset.lock);return {size:size||undefined,price_max:price!==undefined&&price!==null&&price!==""?Number(price):undefined,avoid_colours:avoid.length?avoid:undefined,face_shape:$("face").value||lastSearch?.face_shape||undefined,locks,target_price:$("targetPrice").value!==""&&Number.isFinite(target)?target:undefined}}
 function humanCondition(raw){const at=String(raw).indexOf("=");if(at<0)return String(raw);const key=raw.slice(0,at),value=raw.slice(at+1).replace(/_/g," ");const labels={shape:"Shape",kind:"Frame type",size:"Size",rim:"Rim",material:"Material",colour:"Colour",thickness:"Thickness",transparency:"Transparency",bridge:"Bridge",face_shape:"Face shape",avoid_colours:"Avoided colours",target_price:"Price goal"};if(key==="price"){const m=value.match(/₹([\d,]+).*anchor ₹([\d,]+)/);return m?"Price ₹"+m[1]+" (₹"+(Number(m[2].replaceAll(",",""))-Number(m[1].replaceAll(",",""))).toLocaleString("en-IN")+" less)":value}if(key==="pastel"){const n=Number(value);return Number.isFinite(n)?"Pastel tag "+(n>=0.5?"present":"not present"):value}if(key==="kind"&&value==="eyeframe")return "Eyeglasses";return (labels[key]||key.replace(/_/g," "))+": "+value.replace(/\b\w/g,c=>c.toUpperCase())}
-function compareCard(x,isAnchor=false){const kept=(x.kept||[]).map(humanCondition).map(esc).join(" · ");const changed=(x.changed||[]).filter(v=>!String(v).startsWith("price=")).map(humanCondition).map(esc).join(" · ");const evidence=(x.evidence||[]).map(v=>"<li>"+esc(v)+"</li>").join("");const delta=Math.round(Number(compareAnchor?.price||0)-Number(x.price||0));const priceDiff=isAnchor?"":delta>0?'<p class="save">₹'+delta.toLocaleString("en-IN")+' less</p>':delta<0?'<p>₹'+Math.abs(delta).toLocaleString("en-IN")+' more</p>':'<p>Same price</p>';return '<article class="compare-item"><img src="'+esc(x.photo||"")+'" alt="'+esc(x.name||"Frame photo unavailable")+'" onerror="this.outerHTML=\'<div class=noimg>No photo available</div>\'"><div class="compare-copy"><h3>'+esc(x.name)+'</h3><p>₹'+Number(x.price||0).toLocaleString("en-IN")+(isAnchor?" · Your starting frame":"")+'</p>'+priceDiff+(kept?'<p><b>Kept:</b> '+kept+'</p>':"")+(changed?'<p><b>Trade-offs:</b> '+changed+'</p>':"")+(evidence?"<ul>"+evidence+"</ul>":"")+"</div></article>"}
+function compareCard(x,isAnchor=false){const kept=(x.kept||[]).map(humanCondition).map(esc).join(" · ");const changed=(x.changed||[]).filter(v=>!String(v).startsWith("price=")).map(humanCondition).map(esc).join(" · ");const evidence=(x.evidence||[]).map(v=>"<li>"+esc(v)+"</li>").join("");const delta=Math.round(Number(compareAnchor?.price||0)-Number(x.price||0));const priceDiff=isAnchor?"":delta>0?'<p class="save">₹'+delta.toLocaleString("en-IN")+' less</p>':delta<0?'<p>₹'+Math.abs(delta).toLocaleString("en-IN")+' more</p>':'<p>Same price</p>';return '<article class="compare-item"><img src="'+esc(x.photo||"")+'" alt="'+esc(x.name||"Frame photo unavailable")+'"><div class="compare-copy"><h3>'+esc(x.name)+'</h3><p>₹'+Number(x.price||0).toLocaleString("en-IN")+(isAnchor?" · Your starting frame":"")+'</p>'+priceDiff+(kept?'<p><b>Kept:</b> '+kept+'</p>':"")+(changed?'<p><b>Trade-offs:</b> '+changed+'</p>':"")+(evidence?"<ul>"+evidence+"</ul>":"")+"</div></article>"}
 function paintLocks(anchor){const names={colour:"Colour",material:"Material",rim:"Rim"};for(const k of Object.keys(names)){const box=document.querySelector('[data-lock="'+k+'"]');const value=anchor?.[k];const has=!!value;box.disabled=!has;if(!has)box.checked=false;$("lock"+k[0].toUpperCase()+k.slice(1)).textContent=has?"Keep "+names[k].toLowerCase()+": "+String(value).replace(/_/g," "):names[k]+" not confirmed";}}
 function tradeoffCard(item,i){const relax=String(item.relax||"preference").replace(/_/g," ");const titles={"target price":"Above your target","cheaper":"Keep this frame","colour":"Different colour","material":"Different material","rim":"Different rim style"};const title=titles[relax]||"One preference changes";const isCurrent=String(item.product_id)===String(compareAnchor.product_id);return '<article class="tradeoff-card"><h4>'+esc(title)+'</h4><p>'+esc(item.explanation||"This option misses one selected preference.")+'</p>'+(isCurrent?'<p>This is your current frame at ₹'+Number(item.price||0).toLocaleString("en-IN")+'.</p>':compareCard(item))+'<button type="button" data-tradeoff="'+i+'">'+(isCurrent?"Keep this frame":"Compare side by side")+'</button></article>'}
 async function loadAlternatives(change){if(!compareAnchor)return;currentCompareChange=change;const seq=++compareSeq;const c=currentConstraints();$("compareGrid").innerHTML=compareCard(compareAnchor,true);$("tradeoffs").hidden=true;$("tradeoffCompare").hidden=true;$("tradeoffList").innerHTML="";$("tradeoffCompareGrid").innerHTML="";$("tradeoffSelected").textContent="";$("compareState").textContent="Finding frames…";document.querySelectorAll(".compare-actions button").forEach(b=>b.disabled=true);try{const res=await fetch("/api/alternatives",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({product_id:String(compareAnchor.product_id),change,...c})});const data=await res.json();if(!res.ok)throw new Error(typeof data.detail==="string"?data.detail:"Could not find alternatives. Try again.");if(seq!==compareSeq)return;compareAnchor=data.anchor||compareAnchor;paintLocks(compareAnchor);const candidates=data.results||[];currentTradeoffs=data.tradeoffs||[];$("compareGrid").innerHTML=compareCard(data.anchor,true)+candidates.map(x=>compareCard(x)).join("");const retained=(data.kept||[]).map(humanCondition).map(esc).join(" · ");$("compareIntro").textContent=candidates.length?(retained?"Keeping "+retained+". Options list the changes and supporting details.":"Options list what changes and why."):currentTradeoffs.length?"No exact match meets every selected preference. Compare a possible compromise below; your filters stay intact.":"No exact alternative meets your selected preferences. Your constraints stay intact.";$("compareState").textContent=candidates.length?candidates.length+" alternatives found.":"No exact alternatives meet every selected preference.";if(currentTradeoffs.length){$("tradeoffs").hidden=false;$("tradeoffList").innerHTML=currentTradeoffs.map(tradeoffCard).join("")}}catch(e){if(seq===compareSeq){$("compareState").textContent=e.message||"Could not reach the server. Try again.";$("compareGrid").innerHTML=""}}finally{document.querySelectorAll(".compare-actions button").forEach(b=>b.disabled=false)}}
 async function fb(b,kind){
  const id=b.closest(".card").dataset.id;let note="";
- if(kind=="wrong")note=prompt("What is wrong with this result?")||"";
- await fetch("/api/feedback",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({run_id:run,product_id:id,kind,note,shopper_id:sid})});
- b.classList.add("on");b.textContent=kind=="like"?"Liked":kind=="reject"?"Noted, search again":"Reported, thanks";
+ if(kind==="wrong")note=prompt("What should we check about this frame?")||"";
+ if(kind==="wrong"&&!note)return;
+ b.disabled=true;
+ try{const res=await fetch("/api/feedback",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({run_id:run,product_id:id,kind,note,shopper_id:sid})});if(!res.ok)throw new Error("Feedback wasn’t saved. Please try again.");b.classList.add("on");b.textContent=kind==="like"?"Liked":kind==="reject"?"Noted":"Sent";$("feedbackStatus").textContent="Thanks. Your feedback was saved.";setTimeout(()=>$("feedbackStatus").textContent="",3500)}
+ catch(e){$("feedbackStatus").textContent=e.message||"Feedback couldn’t be saved. Try again.";b.disabled=false}
 }
 async function showTrace(){
  const r=await fetch("/api/trace/"+run);if(!r.ok)return;const t=await r.json();
@@ -155,4 +283,5 @@ async function showTrace(){
   `\n\nFull record: /api/trace/${run}`;
  $("trace").style.display="block";
 }
+loadBrowse();
 </script>

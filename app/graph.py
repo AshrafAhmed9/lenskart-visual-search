@@ -28,6 +28,18 @@ PHOTO_TRAITS = ("transparency", "colour", "secondary_colour", "finish", "bridge"
                 "pastel", "shape")
 
 
+def encode_blend(weights):
+    """{'rectangle': 0.6, 'square': 0.4} -> 'rectangle:0.6,square:0.4' (stored in a corrected_to edge)."""
+    return ",".join("%s:%s" % (k, round(float(v), 3)) for k, v in sorted(weights.items(), key=lambda kv: -kv[1]))
+
+
+def decode_blend(text):
+    try:
+        return {k: float(v) for k, v in (x.split(":") for x in str(text).split(","))}
+    except ValueError:
+        return None
+
+
 def init(con):
     con.executescript(DDL)
 

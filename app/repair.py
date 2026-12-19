@@ -11,7 +11,7 @@ import json
 import sqlite3
 import time
 
-from app import actions, checks, graph, policy, trace
+from app import actions, checks, deadends, fakes, graph, policy, trace
 from app.actions import GROUPS
 
 DDL = """
@@ -115,15 +115,44 @@ def summary(res):
     return c
 
 
+def run_dead_ends(db, live=False, only=None, out=print, max_frames=deadends.MAX_FRAMES):
+    """Repair every open dead end (or one id). Prints each step as it happens."""
+    con = sqlite3.connect(db)
+    try:
+        actions.init(con)
+        deadends.init(con)
+        ids = [only] if only else [r[0] for r in con.execute(
+            "SELECT id FROM dead_ends WHERE status IN ('open','still_open') ORDER BY occurrences DESC, id")]
+        results = []
+        for de_id in ids:
+            run_id = "dead-end-%d-%s" % (de_id, trace.new_run_id())
+            llm = deadends.make_llm(db, run_id, live)
+            guard = deadends.make_guard(db, run_id, live)
+            out("%s dead end #%d  [%s]" % ("LIVE" if live else "FAKE MODEL", de_id,
+                                           "real clients" if live else fakes.FAKE_LABEL))
+            results.append(deadends.repair(con, de_id, guard, llm, run_id=run_id, max_frames=max_frames,
+                                           emit=lambda step, info: out("  %-14s %s" % (step, json.dumps(info)))))
+        return results
+    finally:
+        con.close()
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--db", default="data/app.db")
     ap.add_argument("--once", action="store_true")
     ap.add_argument("--watch", action="store_true")
+    ap.add_argument("--dead-ends", action="store_true", help="repair recorded dead-end searches")
+    ap.add_argument("--live", action="store_true", help="use the real model clients (spends money)")
+    ap.add_argument("--id", type=int, help="only this dead end")
     ap.add_argument("--every", type=float, default=30.0)
     a = ap.parse_args(argv)
+    if a.dead_ends:
+        res = run_dead_ends(a.db, a.live, a.id)
+        print(json.dumps([{"id": r["id"], "status": r["status"]} for r in res]))
+        return 0
     if not (a.once or a.watch):
-        ap.error("pass --once or --watch")
+        ap.error("pass --once, --watch or --dead-ends")
     while True:
         con = sqlite3.connect(a.db)
         try:

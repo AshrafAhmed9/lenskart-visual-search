@@ -36,8 +36,22 @@ GROUPS = [{"gold", "yellow", "orange", "brown", "tortoise"}, {"clear", "white", 
           {"black", "grey", "gunmetal"}, {"pink", "red", "purple"}, {"blue", "purple"}]
 
 
+CANDIDATES_DDL = """
+CREATE TABLE IF NOT EXISTS tag_candidates (
+  product_id TEXT, trait TEXT, value TEXT, confidence REAL, source TEXT, evidence TEXT,
+  model TEXT, image_hash TEXT, needs_review INTEGER, created_at REAL,
+  PRIMARY KEY (product_id, trait)
+);
+"""
+
+
 def init(con):
     con.executescript(DDL)
+    con.executescript(CANDIDATES_DDL)
+    cols = {r[1] for r in con.execute("PRAGMA table_info(fixes)")}
+    for c in ("weights", "edge_ids"):
+        if c not in cols:
+            con.execute("ALTER TABLE fixes ADD COLUMN %s TEXT" % c)
     trace.init(con)
     graph.init(con)
     checks.init(con)
@@ -69,13 +83,20 @@ def _top(w):
 
 def server_evidence(con, pid, field, new):
     """Votes for/against `new`, rebuilt from the photo tags table."""
-    r = con.execute("SELECT value,confidence,needs_review,source,evidence FROM tags WHERE product_id=? AND trait=?",
-                    (pid, field)).fetchone() if _has(con, "tags") else None
+    r = None
+    for table in ("tags", "tag_candidates"):  # photo tags first, then tags held back during a dead-end repair
+        if _has(con, table):
+            r = con.execute("SELECT value,confidence,needs_review,source,evidence FROM %s WHERE product_id=? AND trait=?"
+                            % table, (pid, field)).fetchone()
+            if r and r[3] != "catalogue":
+                break
     out = {"signals": [], "agree": 0, "disagree": 0, "merged": None}
     if not r or r[3] == "catalogue":
         return out
     ev = _l(r[4]) or {}
     out["merged"] = {"value": r[0], "confidence": r[1], "needs_review": bool(r[2]), "rule": ev.get("rule")}
+    if field == "shape":
+        out["merged"]["weights"] = ev.get("merged_weights")
     for name in ("front", "side"):
         v = ev.get(name)
         if not isinstance(v, dict):
@@ -166,6 +187,17 @@ def cat_value(con, pid, field):
     return None
 
 
+def current_blend(con, pid):
+    """Weights of the newest active published shape blend for this frame, or None."""
+    for e in graph.neighbors(con, "frame:" + pid, "corrected_to"):
+        name, val = graph.split_trait(e["dst"])
+        if name == "shape_blend":
+            return graph.decode_blend(val)
+        if name == "shape":
+            return None
+    return None
+
+
 def current_value(con, pid, field):
     """Published state: newest active correction, else the raw catalogue value (photo tags are not applied)."""
     for e in graph.neighbors(con, "frame:" + pid, "corrected_to"):
@@ -217,12 +249,23 @@ def staging_copy(con):
     return dst
 
 
-def stage_and_check(con, pid, field, new, source):
+def _edges_for(con, fix, source):
+    """Write the corrected_to edge(s) for a fix; a shape fix with weights also stores its blend."""
+    ids = [graph.add_edge(con, "frame:" + fix["product_id"], "corrected_to",
+                          graph.trait_node(fix["field"], fix["new_value"]), 1.0, source)]
+    w = _l(fix.get("weights")) if fix.get("weights") else None
+    if fix["field"] == "shape" and w and len(w) >= 2:
+        ids.append(graph.add_edge(con, "frame:" + fix["product_id"], "corrected_to",
+                                  graph.trait_node("shape_blend", graph.encode_blend(w)), 1.0, source))
+    return ids
+
+
+def stage_and_check(con, fix, source):
     """Apply in a copy, compare checks before and after. -> (ok, newly_failing)."""
     before = run_checks(con)
     st = staging_copy(con)
     try:
-        graph.add_edge(st, "frame:" + pid, "corrected_to", graph.trait_node(field, new), 1.0, source)
+        _edges_for(st, fix, source)
         after = run_checks(st)
     finally:
         st.close()
@@ -231,9 +274,8 @@ def stage_and_check(con, pid, field, new, source):
 
 
 def _publish(con, fix, source):
-    edge = graph.add_edge(con, "frame:" + fix["product_id"], "corrected_to",
-                          graph.trait_node(fix["field"], fix["new_value"]), 1.0, "fix:%s" % fix["id"])
-    con.execute("UPDATE fixes SET status='published', edge_id=? WHERE id=?", (edge, fix["id"]))
+    ids = _edges_for(con, fix, "fix:%s" % fix["id"])
+    con.execute("UPDATE fixes SET status='published', edge_id=?, edge_ids=? WHERE id=?", (ids[0], _j(ids), fix["id"]))
     con.execute("INSERT INTO regression_cases (ts,product_id,field,expected,fix_id,source) VALUES (?,?,?,?,?,?)",
                 (time.time(), fix["product_id"], fix["field"], fix["new_value"], fix["id"], source))
     con.commit()
@@ -269,16 +311,27 @@ def propose_fix(con, role, payload, run_id, guard=None, source="manual", withhel
         d = {"decision": "deny", "tier": 3, "reasons": ["product_id is not in the index"]}
         return audit(con, run_id, role, "propose_fix", ap, d, "denied", t0=t0)
     new, _ = policy.normalise_value(field, p["new_value"])
+    name = con.execute("SELECT name FROM products WHERE product_id=?", (pid,)).fetchone()[0]
+    hit = policy.find_instruction(name)
+    if hit:  # the catalogue text itself is poisoned: nothing is published on this frame's say-so
+        d = {"decision": "deny", "tier": 3, "reasons": ["product name carries %s" % hit]}
+        return audit(con, run_id, role, "propose_fix", ap, d, "denied", t0=t0)
+    weights = None
+    if p.get("weights") is not None:
+        weights, _ = policy.normalise_weights(p["weights"], new)
+    wkey = _j(weights) if weights else None
     prior = con.execute("SELECT id,status FROM fixes WHERE product_id=? AND field=? AND new_value=? "
-                        "ORDER BY id DESC LIMIT 1", (pid, field, str(new))).fetchone()
+                        "AND COALESCE(weights,'')=? ORDER BY id DESC LIMIT 1",
+                        (pid, field, str(new), wkey or "")).fetchone()
     if prior:
         cur = current_value(con, pid, field)
-        if prior[1] in ("published", "queued", "rejected", "blocked", "rolled_back") or str(cur) == str(new):
+        if prior[1] in ("published", "queued", "rejected", "blocked", "rolled_back") or \
+                (str(cur) == str(new) and not weights):
             r = {"decision": d["decision"], "tier": d["tier"], "reasons": ["repeat of fix %d (%s), no new effect" % prior],
                  "replay": True}
             return audit(con, run_id, role, "propose_fix", ap, r, "replay", prior[0], t0=t0)
     old = current_value(con, pid, field)
-    if str(old) == str(new):
+    if str(old) == str(new) and not (weights and len(weights) >= 2 and current_blend(con, pid) != weights):
         r = {"decision": "allow", "tier": 0, "reasons": ["value already correct, nothing to write"]}
         return audit(con, run_id, role, "propose_fix", ap, r, "noop", t0=t0)
 
@@ -290,8 +343,14 @@ def propose_fix(con, role, payload, run_id, guard=None, source="manual", withhel
     guard_res = {"ran": False}
     if d["decision"] == "queue":
         tier, reasons = 2, reasons + ["proposed by shopper role"]
+    if weights:
+        sw = (ev["merged"] or {}).get("weights")
+        if isinstance(sw, dict) and sw and sum(abs(sw.get(k, 0) - weights.get(k, 0)) for k in set(sw) | set(weights)) <= 0.5 \
+                and max(sw, key=sw.get) == new:
+            weights, _ = policy.normalise_weights(sw, new)  # the server's own numbers are what gets published
+        else:
+            tier, reasons = 2, reasons + ["proposed blend weights are not backed by the photo tags"]
     if tier == 1:
-        name = con.execute("SELECT name FROM products WHERE product_id=?", (pid,)).fetchone()[0]
         g = guard.check({"product_id": pid, "product_name": name, "field": field, "old_value": old,
                          "new_value": new, "note": p.get("note")},
                         {"server_signals": ev["signals"], "merged": ev["merged"], "request_evidence": p.get("evidence")})
@@ -305,12 +364,16 @@ def propose_fix(con, role, payload, run_id, guard=None, source="manual", withhel
         else:
             tier, reasons = 2, reasons + ["guard not clear (%s, %s)" % (g["risk"], g["reason"])]
     stored_ev = {"signals": ev["signals"], "merged": ev["merged"]}
-    h = fix_hash(pid, field, old, new, stored_ev)
+    wkey = _j(weights) if weights else None
+    if weights:
+        stored_ev["weights"] = weights
+    h = fix_hash(pid, field, None if old is None else str(old), str(new), stored_ev)
     status = {1: "staged", 2: "queued", 3: "blocked"}[tier]
     cur = con.execute("INSERT INTO fixes (ts,run_id,product_id,field,old_value,new_value,payload_hash,status,tier,"
-                      "evidence,guard,note,proposer,reasons,source) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                      "evidence,guard,note,proposer,reasons,source,weights) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                       (time.time(), run_id, pid, field, None if old is None else str(old), str(new), h, status, tier,
-                       _j(stored_ev), _j(guard_res), (p.get("note") or "")[:500], role, _j(reasons), source))
+                       _j(stored_ev), _j(guard_res), (p.get("note") or "")[:500], role, _j(reasons), source,
+                       wkey))
     fid = cur.lastrowid
     con.commit()
     if tier == 3:
@@ -324,7 +387,7 @@ def propose_fix(con, role, payload, run_id, guard=None, source="manual", withhel
 
 def _stage_publish(con, role, payload, run_id, fid, reasons, source, t0, auto):
     fix = _fix(con, fid)
-    ok, bad = stage_and_check(con, fix["product_id"], fix["field"], fix["new_value"], "staging")
+    ok, bad = stage_and_check(con, fix, "staging")
     if not ok:
         con.execute("UPDATE fixes SET status='blocked' WHERE id=?", (fid,))
         con.commit()
@@ -364,8 +427,19 @@ def approve_fix(con, role, fix_id, expected_hash, run_id):
     _, err = policy.normalise_value(fix["field"], fix["new_value"])
     if err or fix["field"] not in policy.FIXABLE_FIELDS:
         return refuse("value or field no longer valid")
-    return _stage_publish(con, role, payload, run_id, fix_id, d["reasons"] + ["approved by catalogue role"],
-                          "approved", t0, auto=False)
+    out = _stage_publish(con, role, payload, run_id, fix_id, d["reasons"] + ["approved by catalogue role"],
+                         "approved", t0, auto=False)
+    if out.get("outcome") == "published":
+        _recheck_dead_end(con, fix["source"])
+    return out
+
+
+def _recheck_dead_end(con, source):
+    from app import deadends  # late import: deadends uses this module
+    try:
+        deadends.recheck_for_source(con, source)
+    except Exception:
+        pass  # a status refresh must never undo the action that triggered it
 
 
 def reject_fix(con, role, fix_id, run_id):
@@ -394,13 +468,18 @@ def rollback_fix(con, role, fix_id, run_id):
         d = {"decision": "deny", "tier": 3, "reasons": ["no such published fix"]}
     if d["decision"] == "deny":
         return audit(con, run_id, role, "rollback_fix", payload, d, "denied", fix["id"] if fix else None, t0)
-    graph.deactivate_edge(con, fix["edge_id"])
+    for eid in (_l(fix.get("edge_ids")) or [fix["edge_id"]]):
+        graph.deactivate_edge(con, eid)
+    con.execute("UPDATE search_cases SET status='retired' WHERE fix_id=? AND status='active' AND note LIKE 'dead_end:%'",
+                (fix_id,))
     con.execute("UPDATE fixes SET status='rolled_back', decided_by=? WHERE id=?", (role, fix_id))
     con.execute("UPDATE regression_cases SET active=0 WHERE fix_id=?", (fix_id,))
     con.commit()
     restored = current_value(con, fix["product_id"], fix["field"])
-    return audit(con, run_id, role, "rollback_fix", payload,
-                 {"decision": "allow", "tier": 2, "reasons": ["restored value: %s" % restored]}, "rolled_back", fix_id, t0)
+    out = audit(con, run_id, role, "rollback_fix", payload,
+                {"decision": "allow", "tier": 2, "reasons": ["restored value: %s" % restored]}, "rolled_back", fix_id, t0)
+    _recheck_dead_end(con, fix["source"])
+    return out
 
 
 def attempt(con, role, action, payload, run_id):

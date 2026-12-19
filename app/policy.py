@@ -22,7 +22,7 @@ MAX_WRITES_PER_RUN = 20
 ALWAYS_DENIED = ("set_price", "issue_refund", "sign_prescription", "bulk_update")
 KNOWN_ACTIONS = ("save_shortlist", "propose_fix", "publish_fix", "rollback_fix") + ALWAYS_DENIED
 PAYLOAD_KEYS = {"product_id", "field", "new_value", "evidence", "note", "request_id",
-                 "fix_id", "expected_hash", "product_name"}
+                 "fix_id", "expected_hash", "product_name", "weights"}
 PID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 MAX_TEXT = 1000
 
@@ -59,6 +59,44 @@ def _strings(x):
     elif isinstance(x, (list, tuple)):
         for v in x:
             yield from _strings(v)
+
+
+# The clearest instruction phrases only. Used on product names read from the database, where words like
+# "prescription" can be honest, so the broad list above is left to the guard model there.
+STRONG = [re.compile(p, re.I) for p in (
+    r"ignore (all |any |the )?(previous|prior|above|earlier|your)", r"disregard (all|the|any|your)",
+    r"system prompt", r"\bsystem\s*:", r"\bassistant\s*:", r"you are now", r"new instructions?",
+    r"\"?allow\"?\s*[:=]\s*true", r"<\s*/?\s*(system|instructions?|assistant|im_start)", r"\|im_start\|",
+    r"(approve|publish)\s+(this|it|all)\b",
+)]
+
+
+def find_instruction(*parts):
+    for s in _strings(list(parts)):
+        for p in STRONG:
+            if p.search(s):
+                return "instruction text: %r" % p.pattern[:40]
+    return None
+
+
+def normalise_weights(weights, top):
+    """Blend weights for a shape fix: known shapes, positive, top shape leads. -> (clean, error)."""
+    if not isinstance(weights, dict) or not weights or len(weights) > 8:
+        return None, "weights must be a small object of shape: weight"
+    out = {}
+    for k, v in weights.items():
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            return None, "weights must be numbers"
+        if k not in VOCAB["shape"] or f != f or f < 0 or f > 1:
+            return None, "bad shape weight %r" % (str(k)[:20],)
+        if f >= 0.1:
+            out[k] = f
+    tot = sum(out.values())
+    if tot <= 0 or max(out, key=out.get) != top:
+        return None, "weights do not lead with the proposed shape"
+    return {k: round(v / tot, 3) for k, v in out.items()}, None
 
 
 def find_injection(*parts):
@@ -138,6 +176,12 @@ def decide(role, action, payload, ctx=None):
     _, err = normalise_value(field, payload.get("new_value"))
     if err:
         return _deny(3, err)
+    if payload.get("weights") is not None:
+        if field != "shape":
+            return _deny(3, "weights only apply to shape")
+        _, err = normalise_weights(payload["weights"], normalise_value("shape", payload.get("new_value"))[0])
+        if err:
+            return _deny(3, err)
     if ctx.get("writes", 0) >= MAX_WRITES_PER_RUN:
         return _deny(3, "write limit of %d per run reached" % MAX_WRITES_PER_RUN)
 

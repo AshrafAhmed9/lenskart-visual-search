@@ -4,7 +4,7 @@ import threading
 import numpy as np
 import time
 
-from app import embed, graph, parse as parser, rank, trace, verify
+from app import deadends, embed, graph, parse as parser, rank, trace, verify
 from app.catalog import DEFAULT_DB
 from app.parse import validate_rx
 
@@ -150,6 +150,7 @@ class Engine:
             for c in [c for c in prefer if c["field"] == "shape" and len(c.get("weights") or {}) >= 2]:
                 prefer.remove(c)
                 must = must + [{"field": "shape_blend", "values": list(c["weights"]), "weights": c["weights"]}]
+            wishes = (list(must), list(prefer), list(avoid))  # what the shopper asked, before anything is relaxed
             # a must on a trait nobody has data for cannot be checked: treat it as a wish and say so
             unavailable = [c["field"] for c in must if not ix.has_values(c["field"])]
             if unavailable:
@@ -208,9 +209,31 @@ class Engine:
             conds = must + prefer
             cards = [self._card(f, comp_by[f["product_id"]], conds, face, size, rxv, vis) for f in kept]
             no_match = not kept or relaxed is not None
+            self._note_dead_end(con, run_id, text, wishes, p, no_match, relaxed, unavailable, size)
             return self._finish(base, cards, no_match, relaxed, None, steps, t_all, dropped, vis["status"])
         finally:
             con.close()
+
+    def _note_dead_end(self, con, run_id, text, wishes, p, no_match, relaxed, unavailable, size):
+        """Record searches that found nothing, relaxed a condition, or could not check one."""
+        if p["suspicious"]:
+            return
+        reasons = []
+        if no_match and not relaxed:
+            reasons.append("no_match")
+        if relaxed:
+            reasons.append("relaxed:%s" % relaxed["field"])
+        if unavailable:
+            reasons.append("unchecked:%s" % ",".join(unavailable))
+        if not reasons:
+            return
+        must, prefer, avoid = wishes
+        if size:
+            must = [c for c in must if c["field"] != "size"]
+        try:
+            deadends.record(con, run_id, text, must, prefer, avoid, " ".join(reasons))
+        except Exception as e:  # noqa: BLE001  recording must never break a search
+            print('dead end not recorded:', repr(e))
 
     def _relax(self, ix, must, avoid, prefer, run, size):
         """Drop one named condition (never the hard size band) and return what is nearest."""

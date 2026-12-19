@@ -39,3 +39,17 @@ def test_scoring_uses_hidden_key_counts_unsure_and_dead_ends():
     r = judged.score(key, ans)
     assert r["ours"]["success"] == "1/2" and r["ours"]["precision_at_5"] == "5/7" and r["ours"]["unsure"] == 1
     assert r["kw"]["dead_end"] == "1/2" and r["kw"]["success"] == "0/2"
+
+
+def test_second_round_pool_and_merged_answers(tmp_path, monkeypatch):
+    c = make(tmp_path, monkeypatch)
+    (tmp_path / "pool_v2.json").write_text(json.dumps([{"query_id": "q05", "query": "clear frames", "frames": ["D"]}]))
+    assert [i["product_id"] for i in c.get("/api/judge/items?pool=v2").json()["items"]] == ["D"]
+    assert c.post("/api/judge?pool=v2", json={"query_id": "q05", "product_id": "D", "answer": "y"}).status_code == 200
+    assert c.post("/api/judge?pool=v2", json={"query_id": "q05", "product_id": "A", "answer": "y"}).status_code == 422
+    assert c.get("/api/judge/items?pool=nope").status_code == 404
+    assert c.get("/api/judge/items?pool=../x").status_code == 422
+    old = tmp_path / "old.jsonl"
+    old.write_text(json.dumps({"query_id": "q05", "product_id": "A", "answer": "n"}) + "\n")
+    got = judged.latest(old, tmp_path / "j.jsonl")
+    assert got == {("q05", "A"): "n", ("q05", "D"): "y"}

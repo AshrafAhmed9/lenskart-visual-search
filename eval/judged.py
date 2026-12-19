@@ -1,6 +1,9 @@
 """Score each system from blind human judgments of the pooled list.
 
-  uv run python -m eval.judged [--pool data/judging] [--judgments data/judgments.jsonl]
+  uv run python -m eval.judged [--pool data/judging] [--judgments data/judgments.jsonl ...]
+
+Round two: pool_v2.key.json (if present) replaces pool.key.json. Answers merge by (query_id, product_id) across
+every --judgments file and across both rounds, so old answers carry over for frames that appear again.
 
 The judge saw only the query and the photos. This script reads the hidden key (pool.key.json) to learn
 which system returned which frame at which rank. Per system, over the visual and style queries:
@@ -15,15 +18,17 @@ from pathlib import Path
 from eval.tag_accuracy import wilson
 
 
-def latest(path):
+def latest(*paths):
+    """Newest answer per (query_id, product_id). Several files merge in the order given, later files win."""
     out = {}
-    if Path(path).exists():
-        for line in Path(path).read_text().splitlines():
-            try:
-                d = json.loads(line)
-                out[(d["query_id"], d["product_id"])] = d["answer"]
-            except (ValueError, KeyError):
-                continue
+    for path in paths:
+        if Path(path).exists():
+            for line in Path(path).read_text().splitlines():
+                try:
+                    d = json.loads(line)
+                    out[(d["query_id"], d["product_id"])] = d["answer"]
+                except (ValueError, KeyError):
+                    continue
     return out
 
 
@@ -56,10 +61,12 @@ def score(key, answers):
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--pool", default="data/judging")
-    ap.add_argument("--judgments", default="data/judgments.jsonl")
+    ap.add_argument("--judgments", nargs="+", default=["data/judgments.jsonl"])
     a = ap.parse_args(argv)
-    key = json.loads((Path(a.pool) / "pool.key.json").read_text())
-    for name, r in score(key, latest(a.judgments)).items():
+    # pool_v2.key.json (written by eval.run --judging-v2) holds the full key after the second round
+    v2 = Path(a.pool) / "pool_v2.key.json"
+    key = json.loads((v2 if v2.exists() else Path(a.pool) / "pool.key.json").read_text())
+    for name, r in score(key, latest(*a.judgments)).items():
         print(f"{name:8} success {r['success']} {r['success_ci']}  precision@5 {r['precision_at_5']} {r['precision_ci']}"
               f"  dead-end {r['dead_end']} {r['dead_end_ci']}  | yes {r['yes']} no {r['no']} unsure {r['unsure']}"
               f" unjudged {r['unjudged']}")

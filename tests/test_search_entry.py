@@ -12,7 +12,7 @@ def test_cards_never_claim_a_condition_nobody_checked(tmp_path):
     e = Engine(pink_frames(tmp_path))
     r = e.search(PINK_Q)
     assert r["results"]
-    for c in r["results"]:
+    for c in [c for c in r["results"] if not c["close_match"]]:
         claim = next(w for w in c["why"] if w.startswith("Matches"))
         assert "pastel" not in claim and "pink" in claim
         assert any(w.startswith("Not confirmed") and "pastel" in w for w in c["why"])

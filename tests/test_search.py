@@ -285,7 +285,7 @@ def test_overlap_blend_beats_pure_shapes(eng):
     r = eng.search("somewhere between round and square", trace_on=False)
     got = ids(r)
     assert not r["no_match"]
-    assert got[0] == "P0002" and got == ["P0002", "P0003"]  # pure shapes excluded, exact blend first
+    assert got[:2] == ["P0002", "P0003"]  # measured blends first, then the pure round and square frames
     ix = eng.index
     pure = ix.overlap([ix.pos["P0000"]], {"round": .5, "square": .5})[0]
     blend = ix.overlap([ix.pos["P0002"]], {"round": .5, "square": .5})[0]
@@ -296,15 +296,19 @@ def test_overlap_blend_beats_pure_shapes(eng):
 
 def test_blend_needs_both_shapes_at_least_point_two(eng):
     put_shapes(eng, {"P0000": {"round": 0.85, "square": 0.15}, "P0002": {"round": 0.8, "square": 0.2}})
-    assert ids(eng.search("between round and square", trace_on=False)) == ["P0002"]
+    got = ids(eng.search("between round and square", trace_on=False))
+    assert got[0] == "P0002" and "P0000" in got  # 0.15 square is no measured blend, but round is a named shape
     fr = eng.index.frame(eng.index.pos["P0000"])
-    assert not verify.matches(fr, {"field": "shape_blend", "values": ["round", "square"]})
+    assert verify.matches(fr, {"field": "shape_blend", "values": ["round", "square"]})
+    assert not eng.index.blend_real([eng.index.pos["P0000"]], ["round", "square"])[0]
 
 
 def test_blend_catalogue_only_is_marked_nearest(eng):
     r = eng.search("between round and square", trace_on=False)
-    assert r["no_match"] and r["relaxed"]["field"] == "shape_blend"
-    assert r["results"] and all(any("shape blend" in w for w in c["warnings"]) for c in r["results"])
+    assert not r["no_match"] and r["results"]
+    for c in r["results"]:
+        claim = next(w for w in c["why"] if w.startswith("Matches"))
+        assert "closest:" in claim and "no blend measured" in claim and "photo weights" not in claim
 
 
 # ---- photo search ----

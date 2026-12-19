@@ -88,6 +88,8 @@ def human_judge(q, returned, labels):
 def evaluate(system, queries, products, labels=None):
     out = []
     for q in queries:
+        if hasattr(system, "exact_only"):
+            system.exact_only = is_scorable(q)  # the catalogue scorer counts exact matches; near frames are for shoppers
         t = time.perf_counter()
         res = system.search(q["text"])
         ms = (time.perf_counter() - t) * 1000
@@ -184,6 +186,43 @@ def build_judging_list(db, products, queries, out_dir, seed=20261219):
           f"(system key in pool.key.json: do not show it to judges).")
 
 
+def build_judging_v2(db, products, queries, out_dir):
+    """Second round: our current top 5 per visual query, minus every (query, frame) pair already in pool.json.
+    pool_v2.json is what the judge sees (only the new frames). pool_v2.key.json is the whole key: the first round's
+    keyword and filter lists as they were, plus our new top 5 (so eval.judged scores both rounds together)."""
+    from eval.ours import OursSearch
+    out = Path(out_dir)
+    old_pool = json.loads((out / "pool.json").read_text())
+    old_key = json.loads((out / "pool.key.json").read_text())
+    seen = {(p["query_id"], f) for p in old_pool for f in p["frames"]}
+    ours = OursSearch(db)
+    have_photo = {p["product_id"] for p in products if p.get("front_path") and p.get("side_path")}
+    rng = random.Random(20261220)
+    pool, key = [], {}
+    for q in queries:
+        if q["category"] not in VISUAL or q["id"] not in old_key:
+            continue
+        r = ours.search(q["text"])
+        top = [] if r.no_match else list(r.ids[:TOP_K])
+        k = json.loads(json.dumps(old_key[q["id"]]))
+        for pid, names in k["systems"].items():  # forget the old "ours" tags, they are replaced below
+            if "ours" in names:
+                names.remove("ours")
+        k["systems"] = {pid: n for pid, n in k["systems"].items() if n}
+        for pid in top:
+            k["systems"].setdefault(pid, []).append("ours")
+        k["ranked"]["ours"] = top
+        key[q["id"]] = k
+        new = sorted(x for x in top if (q["id"], x) not in seen and x in have_photo)
+        rng.shuffle(new)
+        if new:
+            pool.append({"query_id": q["id"], "query": q["text"], "frames": new})
+    (out / "pool_v2.json").write_text(json.dumps(pool, indent=1))
+    (out / "pool_v2.key.json").write_text(json.dumps(key, indent=1))
+    print(f"Wrote {len(pool)} queries, {sum(len(p['frames']) for p in pool)} new frames to {out}/pool_v2.json "
+          f"(judge them at /judge?pool=v2; full key in pool_v2.key.json: do not show it to judges).")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--system", choices=sorted(SYSTEMS) + ["ours"], required=True)
@@ -193,11 +232,15 @@ def main():
     ap.add_argument("--labels", default="data/labels.jsonl", help="human labels; judged where a returned frame has one")
     ap.add_argument("--no-labels", action="store_true")
     ap.add_argument("--judging-list", metavar="DIR", help="write a blind pooled judging list there and stop")
+    ap.add_argument("--judging-v2", metavar="DIR", help="write pool_v2.json (new frames only) next to DIR/pool.json and stop")
     a = ap.parse_args()
     products = load_products(a.db)
     queries = load_queries(a.queries)
     if a.judging_list:
         build_judging_list(a.db, products, queries, a.judging_list)
+        return
+    if a.judging_v2:
+        build_judging_v2(a.db, products, queries, a.judging_v2)
         return
     labels = {}
     if not a.no_labels and Path(a.labels).exists():

@@ -24,6 +24,7 @@ button.sel{background:#111;color:#fff}
 <div id="end" class="q" hidden>All done. Thank you.</div>
 </main>
 <script>
+const Q=(m=>m?"?pool="+m[1]:"")(location.search.match(/[?&]pool=([a-z0-9]+)/));
 let items=[],i=0;
 const $=id=>document.getElementById(id);
 function show(){
@@ -37,7 +38,7 @@ function show(){
 }
 async function answer(a){
   if(i>=items.length)return;const it=items[i];it.answer=a;
-  await fetch("/api/judge",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({query_id:it.query_id,product_id:it.product_id,answer:a})});
+  await fetch("/api/judge"+Q,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({query_id:it.query_id,product_id:it.product_id,answer:a})});
   i++;show();
 }
 document.addEventListener("keydown",e=>{
@@ -46,5 +47,5 @@ document.addEventListener("keydown",e=>{
 });
 for(const b of document.querySelectorAll("[data-a]"))b.onclick=()=>answer(b.dataset.a);
 $("bb").onclick=()=>{if(i>0){i--;show()}};
-fetch("/api/judge/items").then(r=>r.json()).then(d=>{items=d.items;i=Math.max(0,items.findIndex(x=>!x.answer));if(i<0)i=0;if(items.every(x=>x.answer))i=items.length;show()});
+fetch("/api/judge/items"+Q).then(r=>r.json()).then(d=>{items=d.items;i=Math.max(0,items.findIndex(x=>!x.answer));if(i<0)i=0;if(items.every(x=>x.answer))i=items.length;show()});
 </script></body></html>

@@ -18,8 +18,20 @@ router = APIRouter()
 _lock = threading.Lock()
 
 
-def _items():
-    pool = json.loads(POOL.read_text())
+def _pool_path(pool=None):
+    """?pool=v2 reads pool_v2.json next to the default pool (only the frames added after the first round)."""
+    if not pool:
+        return POOL
+    if not pool.isalnum():
+        raise HTTPException(422, "bad pool")
+    path = POOL.with_name(f"pool_{pool}.json")
+    if not path.exists():
+        raise HTTPException(404, "no such pool")
+    return path
+
+
+def _items(pool_name=None):
+    pool = json.loads(_pool_path(pool_name).read_text())
     return [{"query_id": q["query_id"], "query": q["query"], "product_id": pid} for q in pool for pid in q["frames"]]
 
 
@@ -41,18 +53,18 @@ def page():
 
 
 @router.get("/api/judge/items")
-def items():
+def items(pool: str = None):
     ans = _answers()
-    its = _items()
+    its = _items(pool)
     for it in its:
         it["answer"] = ans.get((it["query_id"], it["product_id"]))
     return {"items": its, "done": sum(1 for it in its if it["answer"])}
 
 
 @router.post("/api/judge")
-def save(body: dict):
+def save(body: dict, pool: str = None):
     key = (body.get("query_id"), body.get("product_id"))
-    if body.get("answer") not in ("y", "n", "u") or key not in {(i["query_id"], i["product_id"]) for i in _items()}:
+    if body.get("answer") not in ("y", "n", "u") or key not in {(i["query_id"], i["product_id"]) for i in _items(pool)}:
         raise HTTPException(422, "bad answer")
     OUT.parent.mkdir(parents=True, exist_ok=True)
     with _lock, open(OUT, "a") as f:

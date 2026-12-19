@@ -23,7 +23,8 @@ def matches(frame, cond):
         return frame["price"] is not None and frame["price"] >= float(v[0])
     if f == "pastel":
         p = frame["pastel"]
-        return p is not None and ((p >= 0.5) if "yes" in v else (p < 0.5))
+        yes = (p is not None and p >= 0.5) or (frame.get("pastel_px") or 0.0) >= 0.5  # photo at any confidence, or pixels
+        return yes if "yes" in v else (p is not None and p < 0.5 and not yes)
     if f == "colour":
         return bool(set(frame["colours"]) & set(v))
     if f == "material":

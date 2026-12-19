@@ -120,6 +120,21 @@ class Index:
                 self.colourset.append({c["value"]} if c else set())
         self.pastel = np.array([t["pastel"]["value"] if "pastel" in t else np.nan for t in self.traits], float)
         self.pastel_conf = np.array([t["pastel"]["confidence"] if "pastel" in t else 0.0 for t in self.traits])
+        self.pastel_px = np.full(len(rows), np.nan)  # pixel pastel measurement from the tag evidence
+        if con.execute("SELECT 1 FROM sqlite_master WHERE name='tags'").fetchone():
+            for pid, ev in con.execute("SELECT product_id,evidence FROM tags WHERE trait='pastel'"):
+                try:
+                    px = (json.loads(ev).get("pixels") or {}).get("front") or {}
+                except (ValueError, TypeError, AttributeError):
+                    continue
+                if pid in self.pos and px.get("ok") and px.get("pastel") is not None:
+                    self.pastel_px[self.pos[pid]] = float(px["pastel"])
+        # how sure we are a frame is pastel: the photo tag's confidence, or half the pixel score when only pixels say so
+        photo_yes = np.nan_to_num(self.pastel, nan=0.0) >= 0.5
+        px_yes = np.nan_to_num(self.pastel_px, nan=0.0) >= 0.5
+        self.pastel_yes = photo_yes | px_yes
+        self.pastel_rank = np.where(photo_yes, np.maximum(self.pastel_conf, 0.5),
+                                    np.where(px_yes, 0.5 * np.nan_to_num(self.pastel_px), 0.0))
         self.soft, self.soft_conf = {}, {}
         for f in SOFT:
             self.soft[f] = [set(filter(None, str(t[f]["value"]).split(","))) if f in t else set()
@@ -187,12 +202,13 @@ class Index:
         elif f == "price_min":
             m = np.nan_to_num(self.price, nan=-1.0) >= float(v[0])
         elif f == "pastel":
-            m = (self.pastel >= 0.5) if "yes" in v else (self.pastel < 0.5)
-            m = np.where(np.isnan(self.pastel), False, m)
-        elif f == "shape_blend":  # needs photo weights; both named shapes at least BLEND_MIN
-            m = self.shape_photo.copy()
-            for sh in v:
-                m &= self.shape_w[:, self.shape_ix[sh]] >= BLEND_MIN
+            # pastel: the photo score at any confidence, or the pixel measurement
+            if "yes" in v:
+                m = self.pastel_yes
+            else:
+                m = np.where(np.isnan(self.pastel), False, (self.pastel < 0.5) & ~self.pastel_yes)
+        elif f == "shape_blend":  # real photo weights: every named shape at least BLEND_MIN
+            m = self.blend_real(np.arange(n), v)
         elif f in SOFT:
             vs = set(v)
             m = np.array([bool(x & vs) for x in self.soft[f]])
@@ -211,6 +227,17 @@ class Index:
         m = np.asarray(m, bool)
         if len(self._cache) < 500:
             self._cache[key] = m
+        return m
+
+    def blend_union(self, shapes):
+        """Frames whose top shape (photo or catalogue) is any named shape. Only for finding close matches."""
+        return np.isin(self.arr["shape"], list(shapes))
+
+    def blend_real(self, idx, shapes):
+        """True where the photo measured real weight (BLEND_MIN) on every named shape."""
+        m = self.shape_photo[idx].copy()
+        for sh in shapes:
+            m &= self.shape_w[idx, self.shape_ix[sh]] >= BLEND_MIN
         return m
 
     def overlap(self, idx, weights):
@@ -237,7 +264,9 @@ class Index:
         return {"product_id": self.ids[i], "traits": t, "shape_w": dict(zip(SHAPES, map(float, self.shape_w[i]))),
                 "shape_photo": bool(self.shape_photo[i]), "colours": sorted(self.colourset[i]),
                 "material_specific": r.get("material"), "price": r.get("price"),
-                "pastel": None if np.isnan(self.pastel[i]) else float(self.pastel[i]), "row": r}
+                "pastel": None if np.isnan(self.pastel[i]) else float(self.pastel[i]),
+                "pastel_conf": float(self.pastel_conf[i]),
+                "pastel_px": None if np.isnan(self.pastel_px[i]) else float(self.pastel_px[i]), "row": r}
 
     # -- ranking -------------------------------------------------------
     def candidates(self, must, avoid):
@@ -269,7 +298,7 @@ class Index:
             elif f in self.conf:
                 parts.append(self.conf[f][idx] * self.mask(c)[idx])
             elif f == "pastel":
-                parts.append(np.nan_to_num(self.pastel[idx]) if "yes" in c["values"] else 1 - np.nan_to_num(self.pastel[idx]))
+                parts.append(self.pastel_rank[idx] if "yes" in c["values"] else 1 - np.nan_to_num(self.pastel[idx]))
             else:
                 parts.append(np.ones(idx.size))
         for c in prefer:
@@ -278,7 +307,8 @@ class Index:
                 w = c.get("weights") or {s: 1.0 / len(c["values"]) for s in c["values"]}
                 parts.append(self.overlap(idx, w))
             elif f == "pastel":
-                parts.append(np.nan_to_num(self.pastel[idx]))
+                parts.append(np.maximum(self.pastel_rank[idx], np.nan_to_num(self.pastel[idx]))
+                             if "yes" in c["values"] else 1 - np.nan_to_num(self.pastel[idx]))
             elif f in SOFT:  # an opinion: match counts by the tag's confidence
                 parts.append(self.mask(c)[idx] * self.soft_conf[f][idx])
             else:

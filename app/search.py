@@ -10,6 +10,8 @@ from app.parse import rx_conflict, validate_rx
 
 TOP = 10
 POOL = 40
+FILL_TO = 5  # when fewer frames pass every hard condition, add labelled near frames up to this many
+NEAR_HARD = {"price_max", "price_min", "size", "gender", "kind"}  # never bent to fill a list
 RELAX_ORDER = ["shape_blend", "price_max", "price_min", "colour", "material", "thickness", "bridge", "transparency", "pastel", "shape",
                "rim", "kind", "gender", "size"]
 
@@ -244,12 +246,29 @@ class Engine:
             kept, ev_dropped = verify.evidence_filter(con, kept, must, 3, log_evidence)
             dropped = list(dropped) + ev_dropped
             kept = kept[:k]
+            exact_n, close_why = len(kept), {}
+            if relaxed is None and len(kept) < min(k, FILL_TO):
+                near = self._near(ix, must, avoid, prefer, qtok, face, fvec, size, rxv, memory, excluded, photo_vec,
+                                  {f["product_id"] for f in kept}, min(k, FILL_TO) - len(kept))
+                nf = [(ix.frame(i), comp) for i, comp in near]
+                hard = [c for c in must if c["field"] in NEAR_HARD]
+                nkept, ndrop = verify.verify([f for f, _ in nf], hard, avoid,
+                                             known_ids if known_ids is not None else set(ix.ids))
+                dropped = list(dropped) + ndrop
+                for f, comp in nf:
+                    comp_by[f["product_id"]] = comp
+                for f in nkept:
+                    close_why[f["product_id"]] = "; ".join(self._differs(f, c) for c in must
+                                                           if not verify.matches(f, c))
+                kept = kept + nkept
             vis = verify.vision_check(kept, must + avoid, self.vision, 0.8)
             if vis["status"] != "inactive":
                 log("vision_check", {"top": [f["product_id"] for f in kept[:3]]}, vis, time.perf_counter(), "ran")
             conds = must + prefer
-            cards = [self._card(f, comp_by[f["product_id"]], conds, face, size, rxv, vis) for f in kept]
-            no_match = not kept or relaxed is not None
+            cards = [self._card(f, comp_by[f["product_id"]], conds, face, size, rxv, vis, close_why.get(f["product_id"]))
+                     for f in kept]
+            no_match = not exact_n or relaxed is not None
+            base["exact_count"] = exact_n
             self._note_dead_end(con, run_id, text, wishes, p, no_match, relaxed, unavailable, size, trace_on,
                                 request={"text": text, "shopper_id": shopper_id, "face_shape": face_shape,
                                          "size": size, "rx": rx})
@@ -282,9 +301,55 @@ class Engine:
         except Exception as e:  # noqa: BLE001  recording must never break a search
             del e  # the search result matters more than the log line
 
+    def _near(self, ix, must, avoid, prefer, qtok, face, fvec, size, rxv, memory, excluded, photo_vec, have, need):
+        """Frames that fail one or two of the soft must conditions (but keep price, size, gender, kind and every
+        avoid), nearest first. A colour that only a low-confidence photo tag supports counts half a miss."""
+        soft = [c for c in must if c["field"] not in NEAR_HARD]
+        if not soft or need <= 0:
+            return []
+        hard = [c for c in must if c["field"] in NEAR_HARD]
+        miss = np.zeros(len(ix))
+        for c in soft:
+            miss += ~ix.mask(c)
+            if c["field"] == "shape_blend":  # a frame with only the top shape is one miss, any other shape is out
+                miss += 3 * ~ix.blend_union(c["values"])
+            if c["field"] == "colour":
+                alt = np.array([(t.get("colour", {}).get("photo_alt") or {}).get("value") in c["values"]
+                                or (t.get("colour", {}).get("source") == "photo"
+                                    and t["colour"]["value"] in c["values"]) for t in ix.traits])
+                miss -= 0.5 * (alt & ~ix.mask(c))
+        ok = ix.candidates(hard, avoid) & (miss > 0) & (miss <= 2)
+        ranked = ix.rank(hard, prefer + soft, avoid, qtok, face, fvec if face else None, size, rxv, memory,
+                         set(excluded) | set(have), POOL, ok=ok, photo_vec=photo_vec)
+        ranked.sort(key=lambda r: (miss[r[0]], -r[1]["total"]))
+        return ranked[:need]
+
+    @staticmethod
+    def _differs(fr, c):
+        """What a near frame has instead of what was asked, for the 'close match' label."""
+        f, vals, t = c["field"], c["values"], fr["traits"]
+        asked = "/".join(str(x).replace("_", " ") for x in vals)
+        if f == "pastel":
+            p = fr["pastel"]
+            return "not pastel (score %.1f)" % p if "yes" in vals and p is not None else "pastel not measured"
+        if f == "shape_blend":
+            top = str(t.get("shape", {}).get("value") or "unknown").replace("_", " ")
+            return ("closest: %s shape, no blend measured" % top if not fr.get("shape_photo")
+                    else "closest: %s shape, blend weights under 0.2" % top)
+        if f == "shape":
+            return "shape is %s, asked %s" % (str(t.get("shape", {}).get("value") or "unknown").replace("_", " "), asked)
+        if f == "colour":
+            alt = (t.get("colour", {}).get("photo_alt") or {})
+            have = ", ".join(fr["colours"][:2]) or "unknown"
+            note = " (photo tag says %s, low confidence)" % alt["value"] if alt.get("value") in vals else ""
+            return "colour is %s, asked %s%s" % (have, asked, note)
+        return "%s is %s, asked %s" % (f, str(t.get(f, {}).get("value") or "unknown").replace("_", " "), asked)
+
     def _relax(self, ix, must, avoid, prefer, run, size):
         """Drop one named condition (never the hard size band) and return what is nearest."""
-        tries = [("must", c) for c in must if not (size and c["field"] == "size")] + [("avoid", c) for c in avoid]
+        # a blend is never dropped here: frames with only the top shape come back as labelled close matches instead
+        tries = [("must", c) for c in must if not (size and c["field"] == "size") and c["field"] != "shape_blend"] \
+            + [("avoid", c) for c in avoid]
         scored = []
         for op, c in tries:
             m = [x for x in must if x is not c]
@@ -329,9 +394,14 @@ class Engine:
             elif f == "price_min":
                 said.append(f"from Rs {int(float(vals[0]))}")
             elif f == "pastel":
-                said.append("pastel" if "yes" in vals else "not pastel")
-            elif f in ("shape", "shape_blend") and c.get("weights"):
-                said.append("shape between " + " and ".join(x.replace("_", " ") for x in c["weights"]))
+                if "yes" not in vals:
+                    said.append("not pastel")
+                elif (fr["pastel"] or 0.0) >= 0.5:
+                    said.append("pastel (photo, confidence %.1f)" % fr["pastel_conf"])
+                else:
+                    said.append("pastel (pixel measurement %.1f)" % fr["pastel_px"])
+            elif f == "shape_blend":
+                said.append("between " + " and ".join(x.replace("_", " ") for x in c["values"]) + " (photo weights)")
             else:
                 if f == "colour":
                     hit = [c for c in fr["colours"] if c in vals]
@@ -366,11 +436,13 @@ class Engine:
                        % (hit[0], ", ".join(x.strip() for x in looks if x.strip()), conf))
         return out
 
-    def _card(self, fr, comp, conds, face, size, rx, vis):
+    def _card(self, fr, comp, conds, face, size, rx, vis, close=None):
         r, t = fr["row"], fr["traits"]
         why = []
         soft = [c for c in conds if c["field"] in rank.SOFT]
         said, unknown = self._claims(fr, [c for c in conds if c["field"] not in rank.SOFT])
+        if close:
+            why.append("close match: " + close)
         why.extend(self._suggestions(fr, soft))
         if said:
             why.append("Matches what you asked for: " + ", ".join(dict.fromkeys(said)))
@@ -396,8 +468,6 @@ class Engine:
         elif comp["memory"] < -0.1:
             why.append("Ranked lower: similar to frames you passed on")
         warn = verify.warnings(fr, [c for c in conds if c["field"] != "shape_blend"])
-        if any(c["field"] == "shape_blend" for c in conds) and not fr["shape_photo"]:
-            warn.append("shape blend: not confirmed from photo")
         it = t.get("item_type", {})
         if it.get("source") == "photo" and it.get("value") not in (None, "frame", "sunglasses"):
             warn.append("flagged: may not be a frame (photo looks like a %s); a person will check" %
@@ -412,7 +482,7 @@ class Engine:
                 "colour": t.get("colour", {}).get("value"), "size_band": t.get("size", {}).get("value"),
                 "photo": f"/photo/{pid}/front" if r.get("front_path") else r.get("image_url"),
                 "photo_fallback": r.get("image_url"), "why": why[:4], "warnings": warn,
-                "score": round(comp["total"], 3), "components": {k: round(v, 3) for k, v in comp.items()
+                "close_match": bool(close), "score": round(comp["total"], 3), "components": {k: round(v, 3) for k, v in comp.items()
                                                                  if k != "size_basis"},
                 "size_basis": comp["size_basis"]}
 
@@ -425,8 +495,12 @@ class Engine:
             msg = (f"Nothing matches all of it. Closest frames below, with "
                    f"{'not ' if relaxed['op'] == 'avoid' else ''}{relaxed['field']} "
                    f"{'/'.join(map(str, relaxed['values']))} relaxed.")
-        elif no_match:
+        elif no_match and not cards:
             msg = "No frames match that, and no single change would fix it."
+        if not msg and cards and base.get("exact_count", len(cards)) < len(cards):
+            n = base["exact_count"]
+            msg = ("%d frame%s match everything. " % (n, "" if n == 1 else "s") if n else "Nothing matches everything. ") \
+                + "The rest are close matches, each says what differs."
         if base.get("photo_text_only"):
             msg = ("Your photo doesn't look like any frame that fits your words, so these results use your words "
                    "only. " + (msg or "")).strip()

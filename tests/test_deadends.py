@@ -84,7 +84,9 @@ def test_missing_label_filled_wrong_label_corrected_and_search_succeeds(tmp_path
     fixes = {(r[0], r[1]): r[2] for r in rows(db, "SELECT product_id,field,status FROM fixes")}
     assert fixes[("F1", "pastel")] == "published" and fixes[("F2", "colour")] == "published"  # wrong label corrected
     res = eng.search(PINK_Q)
-    assert [c["product_id"] for c in res["results"]] == ["F1"] and not res["no_match"]
+    exact = [c["product_id"] for c in res["results"] if not c["close_match"]]
+    assert exact == ["F1"] and not res["no_match"] and res["exact_count"] == 1
+    assert all("close match:" in c["why"][0] for c in res["results"] if c["close_match"])
     assert rows(db, "SELECT product_id,expect,status FROM search_cases WHERE note='dead_end:1'") == \
         [("F1", "present", "active")]
     assert not rows(db, "SELECT 1 FROM sqlite_master WHERE name='tags'")  # candidates never reached the live tags
@@ -183,9 +185,10 @@ def test_running_twice_has_no_second_effect(tmp_path):
 
 
 def test_in_between_shape_keeps_its_weights_and_rollback_restores_old_state(tmp_path):
-    db = make_db(tmp_path, [("F1", "Plain A", "black", "rectangle"), ("F2", "Plain B", "black", "round")])
+    db = make_db(tmp_path, [("F1", "Plain A", "black", "oval"), ("F2", "Plain B", "black", "round")])
     eng = Engine(db)
-    assert eng.search("frames between rectangle and square")["no_match"]
+    first = eng.search("frames between rectangle and square")
+    assert first["no_match"] and first["relaxed"]["field"] == "shape_blend"  # neither frame is either shape
     blend = view(shape="rectangle")
     blend["shape"]["weights"] = {**{s: 0.0 for s in blend["shape"]["weights"]}, "rectangle": 0.55, "square": 0.45}
     out = run(db, Vision({"F1": blend, "F2": view(shape="round")}))

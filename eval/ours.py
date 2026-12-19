@@ -18,9 +18,11 @@ class OursSearch:
         src.close()
         dst.close()
         self.engine = Engine(self.path)
+        self.exact_only = False  # set for catalogue-scored queries: they count exact matches only, not close ones
 
     def search(self, text) -> SearchResult:
         r = self.engine.search(text, trace_on=False)
         if r["no_match"] or r["clarify"] or not r["results"]:
             return SearchResult.none()
-        return SearchResult([c["product_id"] for c in r["results"]])
+        got = [c["product_id"] for c in r["results"] if not (self.exact_only and c.get("close_match"))]
+        return SearchResult(got) if got else SearchResult.none()

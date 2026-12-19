@@ -14,6 +14,7 @@ def client(tmp_path, monkeypatch):
     c = sqlite3.connect(db)
     c.executescript(catalog.SCHEMA)
     c.execute("INSERT INTO products (product_id,name,color,shape,rim) VALUES ('P1','F','black','round','full rim')")
+    c.execute("INSERT INTO products (product_id,name,color,shape,rim) VALUES ('P2','G','black','round','full rim')")
     c.execute("CREATE TABLE tags (product_id, trait, value, confidence, source, evidence, model, image_hash, needs_review, created_at)")
     c.commit()
     actions.init(c)

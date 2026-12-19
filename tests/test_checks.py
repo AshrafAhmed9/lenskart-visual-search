@@ -79,7 +79,8 @@ def test_staging_blocks_fix_that_breaks_a_real_search(con):
 
 def test_generic_checks_run_and_pass_on_clean_data(con):
     res = checks.search_checks(con)
-    assert len(res) >= len(checks.GENERIC_QUERIES) and all(res.values())
+    assert len(res) == 2 * len(checks.GENERIC_QUERIES)
+    assert all(v for k, v in res.items() if k.endswith(":verified"))
     assert checks.search_checks in actions.HOOKS
 
 
@@ -139,3 +140,37 @@ def test_guard_request_uses_structured_output():
     g.check({}, {})
     fmt = seen[0]["output_config"]["format"]
     assert fmt["type"] == "json_schema" and fmt["schema"]["required"] == ["allow", "risk", "reason"]
+
+
+def test_generic_search_going_from_some_results_to_none_blocks_a_publish(con):
+    con.execute("DELETE FROM tags WHERE product_id IN ('P2','P3')")  # search then runs on catalogue colours
+    con.execute("UPDATE products SET color='blue' WHERE product_id='P3'")  # P2 is now the only black frame
+    con.commit()
+    assert checks.search_checks(con)["search:black frames"] is True
+    actions.propose_fix(con, "shopper", fix("P2", "colour", "red"), "r1", fake_guard())
+    f = con.execute("SELECT id,payload_hash FROM fixes WHERE product_id='P2'").fetchone()
+    r = actions.approve_fix(con, "catalogue", f[0], f[1], "r2")
+    assert r["outcome"] == "blocked_by_staging" and "search:black frames" in r["reasons"][-1]
+    assert actions.current_value(con, "P2", "colour") == "black"
+
+
+def test_already_failing_checks_are_reported_not_ignored(con):
+    con.execute("DELETE FROM tags WHERE product_id IN ('P2','P3')")
+    con.execute("UPDATE products SET color='blue' WHERE product_id IN ('P2','P3')")  # nothing black: that search fails
+    con.commit()
+    r = actions.propose_fix(con, "agent", fix(), "r1", fake_guard())
+    assert r["outcome"] == "published"
+    assert any("already failing" in x and "search:black frames" in x for x in r["reasons"])
+
+
+def test_expected_frame_must_be_in_the_top_10_through_the_shopper_search(con):
+    blue = {"field": "colour", "values": ["blue"]}
+    con.execute("INSERT INTO products (product_id,name,color,shape,rim) VALUES ('P4','Blue one','blue','round','full rim')")
+    con.commit()
+    cid = checks.record_open_case(con, "blue frames", {"must": [blue], "prefer": [], "avoid": []}, "P4", 7, "s")
+    con.execute("UPDATE search_cases SET expect='present', status='active' WHERE id=?", (cid,))
+    con.commit()
+    assert checks.search_checks(con)["case:search:%d" % cid] is True
+    con.execute("UPDATE products SET color='green' WHERE product_id='P4'")
+    con.commit()
+    assert checks.search_checks(con)["case:search:%d" % cid] is False

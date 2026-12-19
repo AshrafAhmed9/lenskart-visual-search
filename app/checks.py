@@ -12,7 +12,6 @@ or when the catalogue role confirms it.
 import json
 import time
 
-from app import parse as parser, rank, verify
 
 DDL = """
 CREATE TABLE IF NOT EXISTS search_cases (
@@ -37,27 +36,20 @@ def _split(conds):
     return list(c.get("must") or []), list(c.get("prefer") or []), list(c.get("avoid") or [])
 
 
-def run_query(ix, must, prefer, avoid, text=""):
-    """-> (kept product ids, dropped [(pid, reason)]) after rank and the independent verify pass."""
-    unavailable = {c["field"] for c in must if not ix.has_values(c["field"])}
-    prefer = prefer + [c for c in must if c["field"] in unavailable]
-    must = [c for c in must if c["field"] not in unavailable]
-    qtok = [w for w in parser.tokens(text) if len(w) > 2 and w not in parser._FILLER]
-    ranked = ix.rank(must, prefer, avoid, qtok, k=len(ix))
-    frames = [ix.frame(i) for i, _ in ranked]
-    kept, dropped = verify.verify(frames, must, avoid, known_ids=set(ix.ids))
-    return [f["product_id"] for f in kept], dropped
+def _engine(con):
+    from app.search import Engine  # late: search imports deadends, which imports this module
+    return Engine(con=con)
 
 
-def evaluate_case(ix, case):
-    """True when the case's expectation holds on this index."""
-    if case["conditions"]:
-        must, prefer, avoid = _split(json.loads(case["conditions"]))
-    else:
-        must, prefer, avoid = _split(parser.parse(case["query"], None, use_cache=False))
-    kept, _ = run_query(ix, must, prefer, avoid, case["query"])
-    present = case["product_id"] in set(kept)
-    return present if case["expect"] == "present" else not present
+def evaluate_case(eng, case):
+    """True when the case's expectation holds through the shopper entry point (Engine.search).
+    present: the frame is in the top 10 of a real match. absent: it is not in the top 10, or the search
+    says plainly that nothing matches."""
+    r = eng.search(case["query"], trace_on=False, k=10)
+    top = [c["product_id"] for c in r["results"][:10]]
+    if case["expect"] == "present":
+        return case["product_id"] in top and not r["no_match"]
+    return case["product_id"] not in top or bool(r["no_match"])
 
 
 def _cases(con, status):
@@ -67,16 +59,16 @@ def _cases(con, status):
 
 
 def search_checks(con):
+    """{check: bool} from real searches on this connection (live, or the staging copy)."""
     init(con)
-    ix = rank.Index(con)
+    eng = _engine(con)
     res = {}
     for q in GENERIC_QUERIES:
-        p = parser.parse(q, None, use_cache=False)
-        must, prefer, avoid = _split(p)
-        _, dropped = run_query(ix, must, prefer, avoid, q)
-        res["search:" + q] = not dropped
+        r = eng.search(q, trace_on=False)
+        res["search:" + q] = bool(r["results"]) and not r["no_match"] and not r["unavailable"]  # real, fully checked matches must not turn into none
+        res["search:%s:verified" % q] = not r["verify_dropped"]  # and every result meets its conditions
     for c in _cases(con, "active"):
-        res["case:search:%d" % c["id"]] = evaluate_case(ix, c)
+        res["case:search:%d" % c["id"]] = evaluate_case(eng, c)
     return res
 
 
@@ -102,10 +94,10 @@ def activate_passing(con, product_id, fix_id):
         (product_id,))]
     if not rows:
         return []
-    ix = rank.Index(con)
+    eng = _engine(con)
     done = []
     for c in rows:
-        if evaluate_case(ix, c):
+        if evaluate_case(eng, c):
             con.execute("UPDATE search_cases SET status='active', fix_id=? WHERE id=?", (fix_id, c["id"]))
             done.append(c["id"])
     con.commit()

@@ -19,19 +19,38 @@ def _con(path):
     return con
 
 
+class _Borrowed:
+    """A connection the Engine does not own: everything passes through, close() does nothing."""
+    def __init__(self, con):
+        self._con = con
+
+    def __getattr__(self, name):
+        return getattr(self._con, name)
+
+    def close(self):
+        pass
+
+
 class Engine:
-    def __init__(self, db_path=DEFAULT_DB, llm=None, vision=None):
+    def __init__(self, db_path=DEFAULT_DB, llm=None, vision=None, con=None):
+        """con: search an already-open connection (a staging copy) instead of a file. Nothing is written to it
+        at start-up and nothing is recorded when searching, so it can be used for checks."""
         self.db_path, self.llm, self.vision = db_path, llm, vision
+        self.borrowed = con
         self.lock = threading.Lock()
-        con = _con(db_path)
+        own = self._open()
         try:
-            graph.init(con)
-            trace.init(con)
-            rank.seed_graph_rules(con)
-            build_graph(con)
-            self.index = rank.Index(con)
+            if con is None:
+                graph.init(own)
+                trace.init(own)
+                rank.seed_graph_rules(own)
+                build_graph(own)
+            self.index = rank.Index(own)
         finally:
-            con.close()
+            own.close()
+
+    def _open(self):
+        return _Borrowed(self.borrowed) if self.borrowed is not None else _con(self.db_path)
 
     def _photo_matrix(self, ix):
         """Frame embedding matrix for this index, built on first photo search (cached on disk by image hash)."""
@@ -55,7 +74,7 @@ class Engine:
 
     # -- shoppers ------------------------------------------------------
     def customer(self, cid):
-        con = _con(self.db_path)
+        con = self._open()
         try:
             con.row_factory = sqlite3.Row
             r = con.execute("SELECT * FROM customers WHERE customer_id=?", (cid,)).fetchone()
@@ -86,7 +105,7 @@ class Engine:
 
     def feedback(self, run_id, product_id, kind, note="", shopper_id=None):
         """kind: like | reject | wrong. like/reject also write a memory edge for the shopper."""
-        con = _con(self.db_path)
+        con = self._open()
         try:
             trace.init(con)
             con.execute("INSERT INTO feedback (run_id,product_id,kind,note,ts) VALUES (?,?,?,?,?)",
@@ -109,7 +128,7 @@ class Engine:
                run_id=None, known_ids=None, photo=None):
         t_all = time.perf_counter()
         run_id = run_id or trace.new_run_id()
-        con = _con(self.db_path)
+        con = self._open()
         steps = []
 
         def log(name, inputs, output, t0, verdict=None, cost=0.0):
@@ -218,14 +237,14 @@ class Engine:
             conds = must + prefer
             cards = [self._card(f, comp_by[f["product_id"]], conds, face, size, rxv, vis) for f in kept]
             no_match = not kept or relaxed is not None
-            self._note_dead_end(con, run_id, text, wishes, p, no_match, relaxed, unavailable, size)
+            self._note_dead_end(con, run_id, text, wishes, p, no_match, relaxed, unavailable, size, trace_on)
             return self._finish(base, cards, no_match, relaxed, None, steps, t_all, dropped, vis["status"])
         finally:
             con.close()
 
-    def _note_dead_end(self, con, run_id, text, wishes, p, no_match, relaxed, unavailable, size):
+    def _note_dead_end(self, con, run_id, text, wishes, p, no_match, relaxed, unavailable, size, trace_on=True):
         """Record searches that found nothing, relaxed a condition, or could not check one."""
-        if p["suspicious"]:
+        if p["suspicious"] or self.borrowed is not None or not trace_on:
             return
         reasons = []
         if no_match and not relaxed:

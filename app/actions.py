@@ -261,7 +261,7 @@ def _edges_for(con, fix, source):
 
 
 def stage_and_check(con, fix, source):
-    """Apply in a copy, compare checks before and after. -> (ok, newly_failing)."""
+    """Apply in a copy, compare checks before and after. -> (ok, newly_failing, already_failing)."""
     before = run_checks(con)
     st = staging_copy(con)
     try:
@@ -270,7 +270,8 @@ def stage_and_check(con, fix, source):
     finally:
         st.close()
     bad = sorted(k for k, v in before.items() if v and not after.get(k, False))
-    return not bad, bad
+    already = sorted(k for k, v in before.items() if not v)
+    return not bad, bad, already
 
 
 def _publish(con, fix, source):
@@ -387,7 +388,10 @@ def propose_fix(con, role, payload, run_id, guard=None, source="manual", withhel
 
 def _stage_publish(con, role, payload, run_id, fid, reasons, source, t0, auto):
     fix = _fix(con, fid)
-    ok, bad = stage_and_check(con, fix, "staging")
+    ok, bad, already = stage_and_check(con, fix, "staging")
+    note = ["checks already failing before this change (not caused by it): %s" % ", ".join(already[:4])
+            + (" and %d more" % (len(already) - 4) if len(already) > 4 else "")] if already else []
+    reasons = reasons + note
     if not ok:
         con.execute("UPDATE fixes SET status='blocked' WHERE id=?", (fid,))
         con.commit()

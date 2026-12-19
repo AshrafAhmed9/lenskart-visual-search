@@ -23,7 +23,7 @@ import numpy as np
 
 from app.catalog import connect
 from app import embed, graph
-from app.parse import SHAPES, rx_strength
+from app.parse import SHAPES, rx_strength, _C as PARSE_COLOURS
 
 W = dict(photo=3.0, look=3.0, memory=1.5, face=1.0, size=1.0, rx=1.0, lex=0.3, pop=0.1)
 
@@ -54,6 +54,31 @@ HIDDEN_ITEMS = ("lens_case", "accessory", "other")  # item_type values kept out 
 HIDE_CONF = 0.9  # ...when the photo tag is at least this sure, unless a reviewer unhid the frame
 LOOK_TRAITS = {"colour", "transparency", "pastel", "shape", "thickness", "bridge"}
 TOK = re.compile(r"[a-z0-9]+")
+
+
+def _named_colours(name):
+    """Canonical colour words explicitly present in a product name."""
+    found = set()
+    for word in TOK.findall(str(name or "").lower()):
+        value = PARSE_COLOURS.get(word)
+        if value:
+            found.add(graph.norm_catalogue("colour", value))
+    return found
+
+
+def disputed_colour_values(row, traits):
+    """Colour values unsafe to claim when the catalogue, photo review, and name conflict."""
+    colour = traits.get("colour") or {}
+    main = graph.norm_catalogue("colour", colour.get("value"))
+    if not main or colour.get("source") == "correction":
+        return set()
+    named = _named_colours(row.get("name"))
+    if main in named or not named:
+        return set()
+    # A low-confidence photo alternate may reinforce this mismatch, but does not create
+    # one by itself. The primary is contested only because independently named hues
+    # explicitly differ from it; trusted corrected_to edges always win.
+    return {main}
 
 
 def photo_scan(index, photo_vec):
@@ -111,13 +136,30 @@ class Index:
             self.src[f] = np.array([t.get(f, {}).get("source") for t in self.traits], dtype=object)
         self.mat_specific = np.array([r.get("material") for r in rows], dtype=object)
         self.colourset = []
-        for r, t in zip(rows, self.traits):
+        self.all_colourset = []
+        self.colour_disputed = np.zeros(n, dtype=bool)
+        for i, (r, t) in enumerate(zip(rows, self.traits)):
             c = t.get("colour")
+            main = graph.norm_catalogue("colour", c.get("value")) if c else None
             if c and c["source"] == "catalogue":
-                self.colourset.append({graph.norm_catalogue("colour", x) for x in json.loads(r.get("colors") or "[]")}
-                                      | {c["value"]})
+                try:
+                    colours = {graph.norm_catalogue("colour", x) for x in json.loads(r.get("colors") or "[]")}
+                except (TypeError, ValueError):
+                    colours = set()
+                colours |= {main}
             else:
-                self.colourset.append({c["value"]} if c else set())
+                colours = {main} if main else set()
+            all_colours = set(colours)
+
+            # An unresolved main colour must not be exact or a close match. Other
+            # catalogue colours remain searchable, preserving genuine multi-colour cases.
+            contested = disputed_colour_values(r, t)
+
+            if contested:
+                colours -= contested
+                self.colour_disputed[i] = True
+            self.colourset.append(colours - {None})
+            self.all_colourset.append(all_colours - {None})
         self.pastel = np.array([t["pastel"]["value"] if "pastel" in t else np.nan for t in self.traits], float)
         self.pastel_conf = np.array([t["pastel"]["confidence"] if "pastel" in t else 0.0 for t in self.traits])
         self.pastel_px = np.full(len(rows), np.nan)  # pixel pastel measurement from the tag evidence
@@ -191,8 +233,8 @@ class Index:
         return len(self.ids)
 
     # -- conditions ----------------------------------------------------
-    def mask(self, cond):
-        key = (cond["field"], tuple(map(str, cond["values"])))
+    def mask(self, cond, conservative=False):
+        key = (cond["field"], tuple(map(str, cond["values"])), bool(conservative))
         if key in self._cache:
             return self._cache[key]
         f, v = cond["field"], cond["values"]
@@ -214,7 +256,8 @@ class Index:
             m = np.array([bool(x & vs) for x in self.soft[f]])
         elif f == "colour":
             vs = set(v)
-            m = np.array([bool(s & vs) for s in self.colourset])
+            colours = self.all_colourset if conservative else self.colourset
+            m = np.array([bool(s & vs) for s in colours])
         elif f == "material":
             m = np.isin(self.arr["material"], v) | np.isin(self.mat_specific, v)
         elif f == "gender":
@@ -263,6 +306,7 @@ class Index:
         r = self.rows[i]
         return {"product_id": self.ids[i], "traits": t, "shape_w": dict(zip(SHAPES, map(float, self.shape_w[i]))),
                 "shape_photo": bool(self.shape_photo[i]), "colours": sorted(self.colourset[i]),
+                "avoid_colours": sorted(self.all_colourset[i]), "colour_disputed": bool(self.colour_disputed[i]),
                 "material_specific": r.get("material"), "price": r.get("price"),
                 "pastel": None if np.isnan(self.pastel[i]) else float(self.pastel[i]),
                 "pastel_conf": float(self.pastel_conf[i]),
@@ -274,7 +318,7 @@ class Index:
         for c in must:
             ok &= self.mask(c)
         for c in avoid:
-            ok &= ~self.mask(c)
+            ok &= ~self.mask(c, conservative=True)
         return ok
 
     def rank(self, must, prefer, avoid, query_tokens=(), face=None, face_vec=None, size=None, rx=None,

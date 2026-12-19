@@ -209,6 +209,10 @@ class Engine:
                 t1 = time.perf_counter()
                 ranked = ix.rank(m, pr, a, qtok, face, fvec if face else None, size, rxv, memory, excluded, POOL,
                                  photo_vec=photo_vec)
+                # A requested colour is never silently weakened to a label that conflicts
+                # with the frame's explicit name/photo evidence.
+                if any(c["field"] == "colour" for c in wishes[0]):
+                    ranked = [(i, score) for i, score in ranked if not ix.colour_disputed[i]]
                 return ranked, t1
 
             t0 = time.perf_counter()
@@ -319,6 +323,8 @@ class Engine:
                                     and t["colour"]["value"] in c["values"]) for t in ix.traits])
                 miss -= 0.5 * (alt & ~ix.mask(c))
         ok = ix.candidates(hard, avoid) & (miss > 0) & (miss <= 2)
+        if any(c["field"] == "colour" for c in must):
+            ok &= ~ix.colour_disputed
         ranked = ix.rank(hard, prefer + soft, avoid, qtok, face, fvec if face else None, size, rxv, memory,
                          set(excluded) | set(have), POOL, ok=ok, photo_vec=photo_vec)
         ranked.sort(key=lambda r: (miss[r[0]], -r[1]["total"]))
@@ -349,7 +355,7 @@ class Engine:
         """Drop one named condition (never the hard size band) and return what is nearest."""
         # a blend is never dropped here: frames with only the top shape come back as labelled close matches instead
         tries = [("must", c) for c in must if not (size and c["field"] == "size") and c["field"] != "shape_blend"] \
-            + [("avoid", c) for c in avoid]
+            + [("avoid", c) for c in avoid if c["field"] != "colour"]
         scored = []
         for op, c in tries:
             m = [x for x in must if x is not c]

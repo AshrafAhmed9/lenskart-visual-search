@@ -12,7 +12,7 @@ BLEND_MIN = 0.2  # keep equal to rank.BLEND_MIN
 UNCONFIRMED = "not confirmed from photo"
 
 
-def matches(frame, cond):
+def matches(frame, cond, conservative=False):
     f, v = cond["field"], cond["values"]
     t = frame["traits"]
     if f == "price_max":
@@ -26,7 +26,8 @@ def matches(frame, cond):
         yes = (p is not None and p >= 0.5) or (frame.get("pastel_px") or 0.0) >= 0.5  # photo at any confidence, or pixels
         return yes if "yes" in v else (p is not None and p < 0.5 and not yes)
     if f == "colour":
-        return bool(set(frame["colours"]) & set(v))
+        colours = frame.get("avoid_colours", frame["colours"]) if conservative else frame["colours"]
+        return bool(set(colours) & set(v))
     if f == "material":
         return (t.get("material", {}).get("value") in v) or (frame["material_specific"] in v)
     if f == "gender":
@@ -45,7 +46,8 @@ def verify(frames, must, avoid, known_ids=None):
             dropped.append((pid, "not in index"))
             continue
         bad = next((f"fails {c['field']}={c['values']}" for c in must if not matches(fr, c)), None) \
-            or next((f"hits avoided {c['field']}={c['values']}" for c in avoid if matches(fr, c)), None)
+            or next((f"hits avoided {c['field']}={c['values']}" for c in avoid
+                     if matches(fr, c, conservative=True)), None)
         if bad:
             dropped.append((pid, bad))
         else:

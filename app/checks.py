@@ -19,6 +19,11 @@ CREATE TABLE IF NOT EXISTS search_cases (
   expect TEXT DEFAULT 'absent', status TEXT DEFAULT 'open', feedback_id INTEGER UNIQUE, run_id TEXT,
   note TEXT, fix_id INTEGER
 );
+CREATE TABLE IF NOT EXISTS dead_ends (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, updated REAL, run_id TEXT, query TEXT, conditions TEXT,
+  key TEXT UNIQUE, reason TEXT, status TEXT DEFAULT 'open', occurrences INTEGER DEFAULT 1,
+  before TEXT, after TEXT, report TEXT, note TEXT
+);
 """
 GENERIC_QUERIES = [
     "black frames", "not black thin metal small face", "transparent frames", "pastel pink frames",

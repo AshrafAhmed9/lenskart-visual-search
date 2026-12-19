@@ -17,9 +17,12 @@ small{color:#666} textarea,input,select{font:inherit;padding:4px}
 #result{white-space:pre-wrap;background:#fff;border:1px solid #ddd;padding:8px;margin-top:8px;border-radius:4px}
 </style></head><body>
 <header><h1>Catalogue repair</h1>
-<label>Demo role switch (not real login): <select id="role"><option>shopper</option><option>agent</option><option>catalogue</option></select></label>
-<small>The server checks the role on every action. Only "catalogue" can approve or roll back.</small></header>
+<span id="who"></span>
+<span id="login"><input id="pin" type="password" placeholder="Reviewer PIN" autocomplete="off" size="14"> <button id="go">Sign in</button></span>
+<button id="out" style="display:none">Sign out</button>
+<small id="banner"></small></header>
 <main>
+<h2>Dead-end searches</h2><div id="dead"></div>
 <h2>Review queue</h2><div id="queue"></div>
 <h2>Open search reports</h2><div id="open"></div>
 <h2>Published fixes</h2><div id="published"></div>
@@ -37,7 +40,7 @@ small{color:#666} textarea,input,select{font:inherit;padding:4px}
 <script>
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-const hdr=()=>({"Content-Type":"application/json","X-Demo-Role":$("role").value});
+const hdr=()=>({"Content-Type":"application/json"});
 async function post(u,b){const r=await fetch(u,{method:"POST",headers:hdr(),body:JSON.stringify(b)});return r.json()}
 function sig(e){return (e&&e.signals||[]).map(s=>`${esc(s.name)}: ${esc(s.value)} (${esc(s.confidence)}) ${esc(s.vote)}`).join("<br>")||"none"}
 async function load(){
@@ -50,6 +53,16 @@ async function load(){
   <small>note: ${esc(f.note)} | hash ${esc(f.payload_hash.slice(0,12))}</small><br>
   <button class="go" onclick="act('approve',${f.id},'${f.payload_hash}')">Approve</button>
   <button class="no" onclick="act('reject',${f.id})">Reject</button></div></div></div>`).join("")||"<small>Queue is empty.</small>";
+ const rev=s.role==="catalogue";
+ $("who").textContent=rev?"Signed in as reviewer":"Viewing as shopper (read only)";
+ $("login").style.display=rev||!s.reviewer_configured?"none":"inline"; $("out").style.display=rev?"inline":"none";
+ $("banner").textContent=s.reviewer_configured?(rev?"":"Approve, reject, roll back and repairs need the reviewer PIN."):"No reviewer PIN is set on this server, so approving, rejecting, rollback and repairs are disabled.";
+ $("dead").innerHTML=s.dead_ends.map(d=>`<div class="card"><b>${esc(d.query)}</b> <small>#${d.id}, seen ${d.occurrences}x, ${esc(d.reason)}</small> <b class="${d.status==='fixed'?'allow':d.status==='unmet_demand'?'queue':'deny'}">${esc(d.status)}</b><br>
+  <small>${esc(d.note||"")}</small><br>
+  ${d.before?`before: ${d.before.count} frames meet every condition | after: ${d.after?d.after.count:"-"}`:"not repaired yet"}
+  ${d.report?` | cost $${d.report.cost_usd}, ${d.report.seconds}s | published ${d.report.published.length}, queued ${d.report.queued.length}, blocked ${d.report.blocked.length}`:""}<br>
+  <div class="row">${d.frames.concat(d.after_frames).filter((v,i,a)=>a.indexOf(v)===i).map(p=>`<div><img src="/ops/photo/${encodeURIComponent(p)}/front" alt="${esc(p)}"><br><small>${esc(p)}</small></div>`).join("")}</div>
+  ${["open","still_open"].includes(d.status)?`<button class="go" ${rev?"":"disabled"} onclick="runDead(${d.id})">Run one repair</button>`:""}</div>`).join("")||"<small>None recorded yet.</small>";
  $("open").innerHTML=s.open_cases.map(c=>`<div class="card">#${c.id} <b>${esc(c.query)}</b> showed <b>${esc(c.product_id)}</b> but should not <small>(shopper claim, not proof; does not block publishing until confirmed)</small><br><small>${esc(JSON.stringify(c.conditions))}</small><br><img src="/ops/photo/${encodeURIComponent(c.product_id)}/front" alt="front"><br><button class="go" onclick="kase(${c.id},'confirm')">Confirm</button> <button class="no" onclick="kase(${c.id},'dismiss')">Dismiss</button></div>`).join("")||"<small>None.</small>";
  $("published").innerHTML=s.published.map(f=>`<div class="card">#${f.id} ${esc(f.product_id)} ${esc(f.field)}: ${esc(f.old_value)} to <b>${esc(f.new_value)}</b> (tier ${f.tier}) <button class="no" onclick="act('rollback',${f.id})">Roll back</button></div>`).join("")||"<small>None.</small>";
  $("actions").innerHTML="<table><tr><th>id</th><th>role</th><th>action</th><th>product</th><th>decision</th><th>tier</th><th>outcome</th><th>reasons</th></tr>"+s.actions.map(a=>`<tr><td>${a.id}</td><td>${esc(a.role)}</td><td>${esc(a.action)}</td><td>${esc(a.product_id)} ${esc(a.field)}</td><td class="${esc(a.decision)}">${esc(a.decision)}</td><td>${a.tier}</td><td>${esc(a.outcome)}</td><td>${esc(a.reasons.join("; "))}</td></tr>`).join("")+"</table>";
@@ -57,9 +70,19 @@ async function load(){
  $("cases").innerHTML="<table><tr><th>id</th><th>product</th><th>field</th><th>expected</th><th>fix</th><th>active</th></tr>"+s.cases.map(c=>`<tr><td>${c.id}</td><td>${esc(c.product_id)}</td><td>${esc(c.field)}</td><td>${esc(c.expected)}</td><td>${c.fix_id}</td><td>${c.active}</td></tr>`).join("")+"</table>";
 }
 async function kase(id,d){const r=await post("/ops/api/case",{case_id:id,decision:d});$("result").textContent=JSON.stringify(r,null,1);load()}
+async function runDead(id){
+ const r=await post("/ops/api/dead-end/run",{id}); if(!r.job){$("result").textContent=JSON.stringify(r,null,1);return}
+ $("result").textContent="Running...\n"; let seen=0;
+ while(true){const j=await (await fetch("/ops/api/job/"+r.job)).json();
+  for(;seen<j.steps.length;seen++){const x=j.steps[seen];$("result").textContent+=`[${x.t}s] ${x.step} ${JSON.stringify(x.info).slice(0,300)}\n`}
+  if(j.state!=="running"){$("result").textContent+=(j.model?"model: "+j.model+"\n":"")+(j.error?"error: "+j.error:JSON.stringify(j.result));break}
+  await new Promise(r=>setTimeout(r,500))}
+ load()}
+$("go").onclick=async()=>{const r=await post("/ops/api/login",{pin:$("pin").value});$("pin").value="";if(!r.ok)$("banner").textContent=r.error;load()};
+$("out").onclick=async()=>{await post("/ops/api/logout",{});load()};
 async function act(kind,id,hash){const r=await post("/ops/api/"+kind,{fix_id:id,expected_hash:hash});$("result").textContent=JSON.stringify(r,null,1);load()}
 $("try").onclick=async()=>{const a=$("act").value;const p={};
  if($("pid").value)p.product_id=$("pid").value; if($("field").value)p.field=$("field").value; if($("val").value)p.new_value=$("val").value; if($("note").value)p.note=$("note").value;
  const r=await post("/ops/api/try",{action:a,payload:p});$("result").textContent=JSON.stringify(r,null,1);load()};
-$("role").onchange=load; load(); setInterval(load,8000);
+load(); setInterval(load,8000);
 </script></body></html>

@@ -18,13 +18,7 @@ import numpy as np
 from app import actions, checks, fakes, graph, rank, tagging, trace, verify
 from app.llm import LLM, load_key
 
-DDL = """
-CREATE TABLE IF NOT EXISTS dead_ends (
-  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, updated REAL, run_id TEXT, query TEXT, conditions TEXT,
-  key TEXT UNIQUE, reason TEXT, status TEXT DEFAULT 'open', occurrences INTEGER DEFAULT 1,
-  before TEXT, after TEXT, report TEXT, note TEXT
-);
-"""
+
 FIXABLE = {"pastel": "pastel", "shape_blend": "shape", "transparency": "transparency", "colour": "colour",
            "shape": "shape", "rim": "rim"}
 MAX_FRAMES = 20
@@ -32,7 +26,7 @@ CONF_MIN = 0.5
 
 
 def init(con):
-    con.executescript(DDL)
+    checks.init(con)  # the dead_ends table lives next to the other shared tables
 
 
 def _norm(conds):

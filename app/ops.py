@@ -1,32 +1,118 @@
-"""Ops page: review queue, recent actions, rollback, tiers, regression cases, try-an-action.
+"""Ops page: review queue, recent actions, rollback, tiers, regression cases, dead ends, try-an-action.
 
-The role comes from the X-Demo-Role header (a demo role switch, not real login).
-Every write is checked on the server by policy.decide, so a spoofed button does nothing.
+Who the caller is gets decided here, on the server. A reviewer enters the PIN from the environment variable
+REVIEWER_PIN and gets a signed, expiring, HttpOnly session cookie; that session is the "catalogue" role.
+Everyone else is a "shopper". Any role sent by the client is ignored. With no REVIEWER_PIN set, nobody can
+log in and every privileged write is refused. The PIN is never logged or stored.
 Mount with: app.include_router(ops.router)
 """
+import base64
+import hashlib
+import hmac
 import json
 import os
+import secrets
 import sqlite3
+import threading
+import time
 from pathlib import Path
 
-from fastapi import APIRouter, Header
+from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse
 
-from app import actions, policy, trace
+from app import actions, deadends, policy, trace
 
 router = APIRouter()
 DB_PATH = os.environ.get("LENSKART_DB", "data/app.db")
 HTML = Path(__file__).parent / "static" / "ops.html"
+COOKIE = "ops_session"
+SESSION_TTL = float(os.environ.get("OPS_SESSION_SECONDS", 8 * 3600))
+MAX_FAILS, FAIL_WINDOW = 5, 300.0
+_SECRET = os.environ.get("OPS_SESSION_SECRET") or secrets.token_hex(32)
+_fails: dict = {}
+_fail_lock = threading.Lock()
+
+
+def _pin():
+    return os.environ.get("REVIEWER_PIN") or None
+
+
+def _key():
+    # tied to the PIN, so changing the PIN signs everyone out
+    return hashlib.sha256((_SECRET + "|" + (_pin() or "")).encode()).digest()
+
+
+def _sign(payload):
+    return hmac.new(_key(), payload.encode(), hashlib.sha256).hexdigest()
+
+
+def make_session(ttl=None):
+    payload = "%d.%s" % (int(time.time() + (SESSION_TTL if ttl is None else ttl)), secrets.token_hex(8))
+    return base64.urlsafe_b64encode((payload + "." + _sign(payload)).encode()).decode()
+
+
+def session_ok(token):
+    if not token or not _pin():
+        return False
+    try:
+        payload, sig = base64.urlsafe_b64decode(token.encode()).decode().rsplit(".", 1)
+        exp = int(payload.split(".", 1)[0])
+    except (ValueError, UnicodeError):
+        return False
+    return hmac.compare_digest(sig, _sign(payload)) and exp > time.time()
+
+
+def _role(request):
+    """catalogue only with a valid, unexpired reviewer session. No header, query or body can change it."""
+    return "catalogue" if session_ok(request.cookies.get(COOKIE)) else "shopper"
+
+
+def _throttled(ip):
+    now = time.time()
+    with _fail_lock:
+        _fails[ip] = [t for t in _fails.get(ip, []) if now - t < FAIL_WINDOW]
+        return len(_fails[ip]) >= MAX_FAILS
+
+
+def _note_fail(ip):
+    with _fail_lock:
+        _fails.setdefault(ip, []).append(time.time())
+
+
+@router.post("/ops/api/login")
+def login(body: dict, request: Request):
+    pin = _pin()
+    if not pin:
+        return JSONResponse({"ok": False, "error": "no reviewer PIN is configured on this server"}, status_code=503)
+    ip = request.client.host if request.client else "?"
+    if _throttled(ip):
+        return JSONResponse({"ok": False, "error": "too many wrong attempts, wait a few minutes"}, status_code=429,
+                            headers={"Retry-After": str(int(FAIL_WINDOW))})
+    given = body.get("pin") if isinstance(body, dict) else None
+    ok = isinstance(given, str) and hmac.compare_digest(hashlib.sha256(given.encode()).digest(),
+                                                        hashlib.sha256(pin.encode()).digest())
+    if not ok:
+        _note_fail(ip)
+        return JSONResponse({"ok": False, "error": "wrong PIN"}, status_code=401)
+    with _fail_lock:
+        _fails.pop(ip, None)
+    resp = JSONResponse({"ok": True, "role": "catalogue", "expires_in": int(SESSION_TTL)})
+    resp.set_cookie(COOKIE, make_session(), max_age=int(SESSION_TTL), httponly=True, samesite="strict",
+                    secure=request.url.scheme == "https", path="/")
+    return resp
+
+
+@router.post("/ops/api/logout")
+def logout():
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(COOKIE, path="/")
+    return resp
 
 
 def _con():
     con = sqlite3.connect(DB_PATH)
     actions.init(con)
     return con
-
-
-def _role(h):
-    return h if h in policy.ROLES else "shopper"
 
 
 def _rows(con, sql, args=()):
@@ -52,7 +138,7 @@ def page():
 
 
 @router.get("/ops/api/state")
-def state(x_demo_role: str = Header(default="shopper")):
+def state(request: Request):
     con = _con()
     try:
         queue = []
@@ -73,7 +159,7 @@ def state(x_demo_role: str = Header(default="shopper")):
         open_cases = _rows(con, "SELECT * FROM search_cases WHERE status='open' ORDER BY id DESC LIMIT 40")
         for c in open_cases:
             c["conditions"] = json.loads(c["conditions"] or "{}")
-        return {"role": _role(x_demo_role), "roles": list(policy.ROLES), "queue": queue, "open_cases": open_cases, "published": published,
+        return {"role": _role(request), "reviewer_configured": bool(_pin()), "queue": queue, "open_cases": open_cases, "dead_ends": _dead_ends(con), "published": published,
                 "actions": acts, "cases": cases, "tiers": policy.TIER_TABLE,
                 "limits": {"writes_per_run": policy.MAX_WRITES_PER_RUN, "fields": list(policy.FIXABLE_FIELDS)}}
     finally:
@@ -85,47 +171,47 @@ def _run():
 
 
 @router.post("/ops/api/approve")
-def approve(body: dict, x_demo_role: str = Header(default="shopper")):
+def approve(body: dict, request: Request):
     con = _con()
     try:
-        return actions.approve_fix(con, _role(x_demo_role), body.get("fix_id"), body.get("expected_hash"), _run())
+        return actions.approve_fix(con, _role(request), body.get("fix_id"), body.get("expected_hash"), _run())
     finally:
         con.close()
 
 
 @router.post("/ops/api/reject")
-def reject(body: dict, x_demo_role: str = Header(default="shopper")):
+def reject(body: dict, request: Request):
     con = _con()
     try:
-        return actions.reject_fix(con, _role(x_demo_role), body.get("fix_id"), _run())
+        return actions.reject_fix(con, _role(request), body.get("fix_id"), _run())
     finally:
         con.close()
 
 
 @router.post("/ops/api/rollback")
-def rollback(body: dict, x_demo_role: str = Header(default="shopper")):
+def rollback(body: dict, request: Request):
     con = _con()
     try:
-        return actions.rollback_fix(con, _role(x_demo_role), body.get("fix_id"), _run())
+        return actions.rollback_fix(con, _role(request), body.get("fix_id"), _run())
     finally:
         con.close()
 
 
 @router.post("/ops/api/case")
-def case(body: dict, x_demo_role: str = Header(default="shopper")):
+def case(body: dict, request: Request):
     con = _con()
     try:
-        return actions.review_case(con, _role(x_demo_role), body.get("case_id"), body.get("decision"), _run())
+        return actions.review_case(con, _role(request), body.get("case_id"), body.get("decision"), _run())
     finally:
         con.close()
 
 
 @router.post("/ops/api/try")
-def try_action(body: dict, x_demo_role: str = Header(default="shopper")):
+def try_action(body: dict, request: Request):
     con = _con()
     try:
         payload = body.get("payload")
-        return actions.attempt(con, _role(x_demo_role), str(body.get("action")), payload, _run())
+        return actions.attempt(con, _role(request), str(body.get("action")), payload, _run())
     finally:
         con.close()
 
@@ -142,3 +228,74 @@ def photo(pid: str, view: str):
     if not r or not r[0] or not Path(r[0]).is_file():
         return JSONResponse({"error": "no photo"}, status_code=404)
     return FileResponse(r[0])
+
+
+# ---------------------------------------------------------------- dead ends
+def _dead_ends(con):
+    out = []
+    for d in _rows(con, "SELECT * FROM dead_ends ORDER BY CASE status WHEN 'open' THEN 0 WHEN 'still_open' THEN 1 "
+                        "ELSE 2 END, occurrences DESC, id DESC LIMIT 30"):
+        for k in ("conditions", "before", "after", "report"):
+            try:
+                d[k] = json.loads(d[k]) if d.get(k) else None
+            except ValueError:
+                d[k] = None
+        rep = d.get("report") or {}
+        shown = []
+        for o in (rep.get("published") or []) + (rep.get("queued") or []) + (rep.get("blocked") or []):
+            if o["product_id"] not in shown:
+                shown.append(o["product_id"])
+        d["frames"] = shown[:6]
+        d["after_frames"] = ((d.get("after") or {}).get("ids") or [])[:4]
+        out.append(d)
+    return out
+
+
+_jobs: dict = {}
+_job_lock = threading.Lock()
+
+
+def _run_job(jid, de_id):
+    job = _jobs[jid]
+
+    def emit(step, info):
+        job["steps"].append({"step": step, "info": info, "t": round(time.time() - job["t0"], 2)})
+
+    con = sqlite3.connect(DB_PATH)
+    try:
+        actions.init(con)
+        live = os.environ.get("DEAD_END_LIVE") == "1"
+        llm = deadends.make_llm(DB_PATH, jid, live)
+        guard = deadends.make_guard(DB_PATH, jid, live)
+        job["model"] = getattr(llm, "label", "real client")
+        res = deadends.repair(con, de_id, guard, llm, run_id=jid, emit=emit)
+        job["result"] = {"status": res["status"], "why": res.get("why")}
+        job["state"] = "done"
+    except Exception as e:  # noqa: BLE001  shown to the reviewer instead of killing the thread silently
+        job["state"], job["error"] = "error", type(e).__name__
+    finally:
+        con.close()
+
+
+@router.post("/ops/api/dead-end/run")
+def run_dead_end(body: dict, request: Request):
+    if _role(request) != "catalogue":
+        return JSONResponse({"decision": "deny", "reasons": ["reviewer login required"]}, status_code=403)
+    de_id = body.get("id")
+    if not isinstance(de_id, int):
+        return JSONResponse({"error": "bad id"}, status_code=422)
+    with _job_lock:
+        if any(j["state"] == "running" for j in _jobs.values()):
+            return JSONResponse({"error": "a repair is already running"}, status_code=409)
+        jid = "dead-end-%d-%s" % (de_id, trace.new_run_id())
+        _jobs[jid] = {"id": jid, "dead_end": de_id, "state": "running", "steps": [], "t0": time.time()}
+        threading.Thread(target=_run_job, args=(jid, de_id), daemon=True).start()
+    return {"job": jid}
+
+
+@router.get("/ops/api/job/{jid}")
+def job(jid: str):
+    j = _jobs.get(jid)
+    if not j:
+        return JSONResponse({"error": "no such job"}, status_code=404)
+    return {k: v for k, v in j.items() if k != "t0"}

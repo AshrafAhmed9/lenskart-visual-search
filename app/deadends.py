@@ -22,6 +22,7 @@ from app import llm as llm_mod
 FIXABLE = {"pastel": "pastel", "shape_blend": "shape", "transparency": "transparency", "colour": "colour",
            "shape": "shape", "rim": "rim"}
 MAX_FRAMES = 20
+THIN_EXACT = 2  # at most this many exact frames still counts as a thin catalogue worth a near-miss recheck
 CONF_MIN = 0.5
 
 
@@ -284,7 +285,7 @@ def repair(con, de_id, guard, llm, run_id=None, emit=None, max_frames=MAX_FRAMES
     before_ids = strict_ids(ix, must, avoid)
     before = {"count": len(before_ids), "ids": before_ids[:10]}
     emit("search_before", {"query": de["query"], "frames_meeting_every_condition": before["count"]})
-    if before_ids:
+    if len(before_ids) > THIN_EXACT:
         ok, rp = replay(con, de)
         if ok is False:
             return _finish(con, de, run_id, "still_open",

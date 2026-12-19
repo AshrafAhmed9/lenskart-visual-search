@@ -87,24 +87,50 @@ def judge(trait, tag, lab):
         # BLEND_TAU = 0.2 is the best of the tried values on dev only (see the commit message); none was good.
         if lab["shape"] == "other" or lab.get("shape2") == "other":
             return None
-        w = tag["shape"]["evidence"].get("merged_weights") or {}
-        top = sorted(w, key=w.get, reverse=True)[:2]
-        second = w[top[1]] if len(top) > 1 else 0.0
-        if not lab.get("shape2"):
-            return second < BLEND_TAU
-        return second >= BLEND_TAU and set(top) == {_shape(lab["shape"]), _shape(lab["shape2"])}
+        return _blend_right(tag["shape"]["evidence"].get("merged_weights") or {}, lab)
+    if trait in ("geometry_blend", "combined_blend", "geometry_shape", "combined_shape"):
+        if lab["shape"] == "other" or (trait.endswith("blend") and lab.get("shape2") == "other"):
+            return None
+        g = tag.get("_geometry")
+        if trait.startswith("geometry") and g is None:
+            return None  # no lens pair found in the photo: not countable for geometry alone
+        w = _combined_weights(tag, g) if trait.startswith("combined") else g["weights"]
+        if trait.endswith("shape"):
+            ok = {_shape(lab["shape"])} | ({_shape(lab["shape2"])} if lab.get("shape2") else set())
+            return max(w, key=w.get) in ok if w else False
+        return _blend_right(w, lab)
     raise ValueError(trait)
 
 
-TRAITS = ["transparency", "colour", "colour_multi_aware", "pastel", "shape", "shape_blend"]
+def _blend_right(w, lab):
+    top = sorted(w, key=w.get, reverse=True)[:2]
+    second = w[top[1]] if len(top) > 1 else 0.0
+    if not lab.get("shape2"):
+        return second < BLEND_TAU
+    return second >= BLEND_TAU and set(top) == {_shape(lab["shape"]), _shape(lab["shape2"])}
 
 
-def score(tags_db, labels_path, products_db=None):
+def _combined_weights(tag, g):
+    """The wiring rule: the tagger's own weights when it measured a blend, geometry's when it didn't (and is
+    confident enough), else the tagger's."""
+    from app.geometry import USE_MIN_CONF
+    w = tag["shape"]["evidence"].get("merged_weights") or {}
+    top = sorted(w.values(), reverse=True)[:2]
+    if (len(top) < 2 or top[1] < BLEND_TAU) and g and g["confidence"] >= USE_MIN_CONF:
+        return g["weights"]
+    return w
+
+
+TRAITS = ["transparency", "colour", "colour_multi_aware", "pastel", "shape", "shape_blend",
+          "geometry_shape", "combined_shape", "geometry_blend", "combined_blend"]
+
+
+def score(tags_db, labels_path, products_db=None, splits=("dev", "test"), detail=False):
     con = sqlite3.connect(tags_db)
     sample = pick_sample(catalog.load_products(products_db or tags_db))
     labels = read_labels(labels_path) if Path(labels_path).exists() else {}
     out = {}
-    for split in ("dev", "test"):
+    for split in splits:
         ids = [s["product_id"] for s in sample if s["split"] == split]
         res = {"sample": len(ids), "left_out": {"no_human_label": 0, "no_photo_tags": 0,
                                                "excluded: not a frame": []}, "traits": {}}
@@ -114,6 +140,11 @@ def score(tags_db, labels_path, products_db=None):
                 res["left_out"]["no_human_label"] += 1
                 continue
             tag = tags_for(con, pid)
+            g = con.execute("SELECT confidence,evidence FROM tags WHERE product_id=? AND trait='shape_geometry' "
+                            "AND source='geometry'", (pid,)).fetchone()
+            if g:
+                tag["_geometry"] = {"confidence": g[0], "weights": json.loads(g[1])["weights"],
+                                "features": json.loads(g[1]).get("features", {})}
             if "shape" not in tag:
                 res["left_out"]["no_photo_tags"] += 1
                 continue
@@ -125,6 +156,16 @@ def score(tags_db, labels_path, products_db=None):
                 continue
             usable.append((pid, tag, labels[pid]))
         res["scored_items"] = len(usable)
+        if detail and split == "dev":  # dev only: label next to the geometry reading, for choosing thresholds
+            for pid, tag, lab in usable:
+                g = tag.get("_geometry")
+                gw = sorted(g["weights"].items(), key=lambda kv: -kv[1])[:3] if g else None
+                mw = sorted((tag["shape"]["evidence"].get("merged_weights") or {}).items(), key=lambda kv: -kv[1])[:2]
+                print(pid[-6:], "label", lab["shape"], lab.get("shape2") or "-", "| model",
+                      [(k, round(v, 2)) for k, v in mw], "| geom",
+                      None if not g else (g["confidence"], [(k, round(v, 2)) for k, v in gw if v > 0]),
+                      None if not g else {k: round(v, 2) for k, v in g["features"].items()
+                                          if k in ("aspect", "fill", "corner", "lift", "taper")})
         for tr in TRAITS:
             k, n, bad, unclear = 0, 0, [], 0
             for pid, tag, lab in usable:
@@ -147,8 +188,10 @@ def main(argv=None):
     ap.add_argument("--tags-db", default="data/app_tagged.db")
     ap.add_argument("--labels", default="data/labels.jsonl")
     ap.add_argument("--products-db", default="data/app.db")
+    ap.add_argument("--splits", default="dev,test", help="use 'dev' while tuning; test is scored once at the end")
+    ap.add_argument("--detail", action="store_true", help="dev only: per-item label next to model and geometry")
     a = ap.parse_args(argv)
-    res = score(a.tags_db, a.labels, a.products_db)
+    res = score(a.tags_db, a.labels, a.products_db, tuple(a.splits.split(",")), a.detail)
     for split, r in res.items():
         lo = r["left_out"]
         print(f"\n== {split}: {r['sample']} in sample, {r['scored_items']} scored. Left out: "

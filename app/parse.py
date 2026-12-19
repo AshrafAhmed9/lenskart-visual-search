@@ -38,7 +38,8 @@ VALUES = {
 _C = {k: v for k, v in COLOR.items() if v != "transparent"}
 _C.update({"tortoiseshell": "tortoise", "navy": "blue", "maroon": "red", "burgundy": "red", "teal": "green", "olive": "green",
            "lavender": "purple", "lilac": "purple", "peach": "orange", "mint": "green", "cream": "white",
-           "beige": "brown", "tan": "brown", "kali": "black", "gola": "gold", "sona": "gold"})
+           "beige": "brown", "tan": "brown", "kali": "black", "gola": "gold", "sona": "gold",
+           "gulabi": "pink", "gunmetall": "gunmetal"})
 _S = {k: ("browline" if v == "clubmaster" else v.replace(" ", "_")) for k, v in SHAPE.items()}
 _S.update({"cateye": "cat_eye", "cat_eye": "cat_eye", "wayfarer": "square", "rectangular": "rectangle"})
 _M = {k: v[1] for k, v in MATERIAL.items()}
@@ -343,6 +344,10 @@ def size_conflict(parsed, size_control):
 
 def lexicon_parse(text):
     t = normalise(text).replace("\u2212", "-")
+    # Temple colour describes the side arms, not the frame's front colour. Keep a separate frame colour
+    # constraint when the shopper states one too (for example, "gold frame with silver temples").
+    temple_colours = "|".join(sorted((re.escape(c) for c in _C), key=len, reverse=True))
+    t = re.sub(rf"\b(?:{temple_colours})\s+(?:temples?|arms?)\b", " ", t)
     t = t.replace("cat eye", "cateye").replace("cat-eye", "cateye").replace("see through", "seethrough")
     t = t.replace("see-through", "seethrough").replace("semi transparent", "translucent")
     t = t.replace("semi-transparent", "translucent")

@@ -145,12 +145,15 @@ def pick_candidates(con, ix, must, avoid, query):
         # confidence floor or disagrees with the effective catalogue trait.
         # The existing tag remains authoritative until the ordinary guard and
         # staging path accepts a correction.
-        traits = ix.traits[i]
-        near_miss = any(
+        frame_traits = ix.traits[i]
+        false_states = [(c, matched) for c, matched in states if matched is False]
+        near_miss = bool(false_states) and all(
             c["field"] in FIXABLE and _has_photo_tag(con, ix.ids[i], FIXABLE[c["field"]]) and
-            ((traits.get(FIXABLE[c["field"]]) or {}).get("photo_alt") is not None or
-             (traits.get(FIXABLE[c["field"]]) or {}).get("confidence", 1.0) < graph.PHOTO_MIN_CONF)
-            for c, matched in states if matched is False
+            ((frame_traits.get(FIXABLE[c["field"]]) or {}).get("photo_alt") is not None or
+             (frame_traits.get(FIXABLE[c["field"]]) or {}).get("confidence", 1.0) < graph.PHOTO_MIN_CONF or
+             (c["field"] == "pastel" and not np.isnan(ix.pastel[i]) and
+              abs(float(ix.pastel[i]) - 0.5) <= 0.18 and float(ix.pastel_conf[i]) <= 0.85))
+            for c, _ in false_states
         )
         if any(m is False for _, m in states) and not near_miss:
             continue
@@ -162,7 +165,7 @@ def pick_candidates(con, ix, must, avoid, query):
             continue
         pid = ix.ids[i]
         traits = {FIXABLE[c["field"]] for c in unknown}
-        if all(_examined(con, pid, t) for t in traits):
+        if not near_miss and traits and all(_examined(con, pid, t) for t in traits):
             examined.append(i)
         elif near_miss or not any(_has_photo_tag(con, pid, t) for t in traits):
             fresh.append(i)
@@ -184,7 +187,8 @@ def tag_candidates(con, ix, idxs, llm, store=None):
     prods = [{"product_id": ix.ids[i], "front_path": ix.rows[i].get("front_path"),
               "side_path": ix.rows[i].get("side_path"), "shape": ix.rows[i].get("shape"),
               "color": ix.rows[i].get("color"), "rim": ix.rows[i].get("rim")} for i in idxs]
-    results = tagging.run(store, llm, prods, workers=4) if prods else []
+    # A single worker makes the daily spend reservation sequential and reliable.
+    results = tagging.run(store, llm, prods, workers=1) if prods else []
     pids = [p["product_id"] for p in prods]
     for pid in pids:
         for row in store.con.execute("SELECT product_id,trait,value,confidence,source,evidence,model,image_hash,"
@@ -566,9 +570,12 @@ def run_once(db, live=False, llm=None, guard=None, budget=None, max_retries=MAX_
             run_id = "dead-end-%d-%s" % (de_id, trace.new_run_id())
             try:
                 worker_llm = llm or make_llm(db, run_id, live)
+                worker_guard = guard or make_guard(db, run_id, live)
                 if hasattr(worker_llm, "repair_budget"):
                     worker_llm.repair_budget = budget
-                res = repair(con, de_id, guard or make_guard(db, run_id, live), worker_llm, run_id=run_id)
+                if hasattr(worker_guard, "repair_budget"):
+                    worker_guard.repair_budget = budget
+                res = repair(con, de_id, worker_guard, worker_llm, run_id=run_id)
             except config.SimulatedRefused as e:
                 _event(con, "refused", {"id": de_id, "why": str(e)})
                 stopped = "refused"

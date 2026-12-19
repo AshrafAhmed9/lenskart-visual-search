@@ -2,11 +2,12 @@ import json
 import sqlite3
 import time
 
-from app import checks, deadends, demo_loop, llm as llm_mod
+from app import checks, deadends, demo_loop, llm as llm_mod, rank
 from app.fakes import FakeGuard, PixelVision
 from app.search import Engine
 from tests.test_deadends import PINK_Q, Vision, make_db, pink_frames, rows
 from tests.test_tagging import view
+from tests.test_actions import con  # shared SQLite fixture with P2's low-confidence photo colour tag
 
 GOOD = {"F1": view(colour="pink", pastel=0.9), "F2": view(colour="green", pastel=0.1),
         "F3": view(colour="blue", pastel=0.2)}
@@ -157,6 +158,34 @@ def test_budget_exhausted_stops_the_worker_and_search_still_works(tmp_path):
 
 def test_default_budget_is_one_dollar():
     assert llm_mod.REPAIR_DAILY_BUDGET_USD == 1.0
+
+
+def test_photo_near_miss_is_rechecked_but_confident_mismatch_is_not(con):
+    # P2 has a catalogue colour of black and an uncertain photo tag of blue.
+    must = [{"field": "colour", "values": ["blue"]}]
+    ix = rank.Index(con)
+    fresh, _, _ = deadends.pick_candidates(con, ix, must, [], "blue frames")
+    assert "P2" in [ix.ids[i] for i in fresh]
+    # A frame with no disputed photo evidence cannot bypass a hard mismatch.
+    must = [{"field": "colour", "values": ["purple"]}]
+    fresh, _, _ = deadends.pick_candidates(con, ix, must, [], "purple frames")
+    assert "P3" not in [ix.ids[i] for i in fresh]
+
+
+def test_guard_repair_reserve_blocks_call_before_spend(tmp_path):
+    from app.guard import Guard
+    db = str(tmp_path / "guard-budget.db")
+    con = sqlite3.connect(db)
+    con.execute(llm_mod.TRACES_SQL)
+    con.execute("INSERT INTO traces (run_id,step,cost_usd,ts) VALUES ('dead-end-prev','tag',0.02,?)", (time.time(),))
+    con.commit()
+    con.close()
+    calls = []
+    g = Guard(db_path=db, run_id="dead-end-next", post=lambda p: calls.append(p))
+    g.repair_budget = 0.05
+    result = g.check({"field": "colour"}, {})
+    assert result["available"] is False and "budget reserve" in result["reason"]
+    assert calls == []
 
 
 def test_fake_model_refused_on_a_db_without_demo_marker(tmp_path):

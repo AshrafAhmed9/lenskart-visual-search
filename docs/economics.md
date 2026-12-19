@@ -27,7 +27,20 @@ POST /api/search through the in-process ASGI app on the 10,000-frame synthetic c
 | 16 | 35.1 | 206 | 1,677 | 2,939 | 0 |
 | 32 | 31.9 | 508 | 3,195 | 4,595 | 0 |
 
-Throughput does not rise with clients, it falls, and tail latency grows with the queue. One process does about 30 to 50 searches a second here, and the extra clients only wait. This is a single-process, GIL-bound measurement, so scaling out means more processes, which I have not measured.
+Throughput does not rise with clients, it falls, and tail latency grows with the queue. One process does about 30 to 50 searches a second here, and the extra clients only wait. This is a single-process, GIL-bound measurement, so scaling out means more processes. That is measured below.
+
+## Scaling out (measured)
+
+`eval/scale_bench.py` starts separate uvicorn processes (not `--workers`) on ports 8041 to 8044, with the 10,000-frame synthetic catalogue, tracing on. 32 concurrent httpx clients run for 20 s, spread round-robin across the ports, same text queries as above. One Mac with 10 cores, other jobs running, so read it as a ratio and not a capacity figure.
+
+| setup | requests/s | p50 ms | p95 ms | p99 ms | errors |
+|---|---|---|---|---|---|
+| 1 process | 35.4 | 558 | 2,865 | 4,765 | 0 |
+| 4 processes, one shared SQLite file | 37.7 | 333 | 3,185 | 5,205 | 0 |
+| 1 process (second run) | 33.8 | 535 | 2,972 | 4,671 | 0 |
+| 4 processes, a database copy each | 88.2 | 192 | 1,247 | 2,035 | 0 |
+
+Four processes on the same database file gave 1.06x the throughput (1.13x in a repeat run). Four processes with a copy of the file each gave 2.6x. So throughput scales with processes, but not to 4x on this machine, and not at all while they share one SQLite file. The shared file is the limit, most likely write locking from the per-search trace rows, though I did not confirm which write it is. A multi-process deployment needs a database that takes concurrent writers, or traces kept out of the hot path. The 2.6x also includes a busy machine; I did not test whether 4 is the right count. Raw runs are in `data/runs/scale-20261219-*.json` (the file is not tracked).
 
 Notes on what these do and don't show:
 
@@ -68,7 +81,7 @@ The calculator at `/economics` turns them into monthly model spend, compute hour
 
 ### Illustrative 100M searches per month
 
-This is an explicit scenario, not a forecast or capacity claim. It uses the observed 3/13 dead-end share as a rough input, and assumes 100M monthly searches, 2% start a repair, 90% deduplicate, 50% of dead ends are resolved, 1% incremental conversion on resolved dead ends, 1,000 new frames tagged, 5 minutes of review for 43% of new repairs, INR 300 contribution margin per order, INR 85/USD and $200 monthly infrastructure. These assumptions produce 200,000 new repairs, about 11.5M resolved dead ends, and 115,000 incremental orders. Estimated monthly model, review and infrastructure cost is about $27.7k (roughly INR 2.35M), requiring about 7,850 incremental orders to break even. The arithmetic leaves roughly INR 32.1M after those costs under the assumed conversion lift. None of search volume, repair yield, conversion lift, infrastructure cost or the resulting P&L impact is measured. The benchmark covers a synthetic 10,000-frame catalogue on one process; the 100M scenario does not show that this service can handle the traffic.
+This is an explicit scenario, not a forecast or capacity claim. It uses the observed 3/13 dead-end share as a rough input, and assumes 100M monthly searches, 2% start a repair, 90% deduplicate, 50% of dead ends are resolved, 1% incremental conversion on resolved dead ends, 1,000 new frames tagged, 5 minutes of review for 43% of new repairs, INR 300 contribution margin per order, INR 85/USD and $200 monthly infrastructure. These assumptions produce 200,000 new repairs, about 11.5M resolved dead ends, and 115,000 incremental orders. Estimated monthly model, review and infrastructure cost is about $27.7k (roughly INR 2.35M), requiring about 7,850 incremental orders to break even. The arithmetic leaves roughly INR 32.1M after those costs under the assumed conversion lift. None of search volume, repair yield, conversion lift, infrastructure cost or the resulting P&L impact is measured. The benchmark covers a synthetic 10,000-frame catalogue on up to four processes on one Mac; the 100M scenario does not show that this service can handle the traffic.
 
 Repairs are per distinct cause, not per search, which is why the dedup rate is an input. The index cost is one-off per new frame.
 

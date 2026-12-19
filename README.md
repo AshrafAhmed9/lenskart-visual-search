@@ -70,7 +70,7 @@ By query type, style queries (4) scored ours 4/4, keyword 0/4, and filter 0/4. V
 
 Tagging costs $0.00138 a frame (measured: $1.04 over 755 frames), so about $14 for 10,000 frames. There are no model calls per text search with the deterministic parser. A dead-end repair cost about $0.011 for 6 candidate frames.
 
-Speed, on one Mac with a synthetic 10,000-frame catalogue (copies of the 755 real frames with perturbed tags), tracing on: p50 16.9 ms and p95 30.7 ms for one client. Through the in-process HTTP app, throughput was 52.6 requests/s with 1 client and 31.9 with 32, with p99 up to 4.6 s at 32 clients and no errors. One process queues; I haven't measured more than one. `uv run python -m eval.benchmark` reproduces it.
+Speed, on one Mac with a synthetic 10,000-frame catalogue (copies of the 755 real frames with perturbed tags), tracing on: p50 16.9 ms and p95 30.7 ms for one client. Through the in-process HTTP app, throughput was 52.6 requests/s with 1 client and 31.9 with 32, with p99 of 4.6 s at 32 concurrent clients on one process, and no errors. Across real uvicorn processes (`eval/scale_bench.py`, 32 clients, 20 s): 1 process did 35.4 requests/s (p99 4.8 s), 4 processes sharing one SQLite file did 37.7 (1.06x), and 4 processes with a database copy each did 88.2 (2.6x, p99 2.0 s). So throughput scales with processes, but only about 2.6x for 4 here, and not while they share one database file. `uv run python -m eval.benchmark` and `uv run python -m eval.scale_bench` reproduce it (add `--own-db` for the last row).
 
 What it would cost per month depends on assumptions I can't measure (search volume, repair rate, order margin). `/economics` is a calculator with the measured numbers filled in and the rest editable; see `docs/economics.md`.
 

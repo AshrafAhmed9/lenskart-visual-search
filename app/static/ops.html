@@ -87,6 +87,7 @@ async function load(){
  $("login").style.display=REV||!s.reviewer_configured?"none":"inline"; $("out").style.display=REV?"inline":"none";
  let b=s.reviewer_configured?(REV?"":"Sign in with the reviewer PIN to approve, reject, roll back or run a repair."):"No reviewer PIN is set on this server, so approving, rejecting, rolling back and repairs are switched off.";
  if(DEMO&&!LIVE){b="Demo copy: repairs here use a simulated model and never touch the real catalogue. "+b;$("banner").className="demo"}else if(!LIVE){b="Repairs are switched off on this database: a model key is needed. "+b;$("banner").className=""}else $("banner").className="";
+ if(s.budget)b+=" Runtime model budget left: $"+Number(s.budget.runtime_left).toFixed(2)+" of $"+Number(s.budget.runtime_cap).toFixed(2)+" (guard, repair, parse). Tagging spent $"+Number(s.budget.index_spent).toFixed(2)+", counted separately.";
  $("banner").textContent=b;
  const canRun=REV&&(DEMO||LIVE);
  $("flags").innerHTML=(s.catalogue_flags||[]).length?(s.catalogue_flags||[]).map(f=>`<div class="card"><b>${esc(f.product_id)}</b> ${esc(f.name||"")} <small>photo looks like: ${esc(f.item_type)} (model confidence ${Number(f.confidence).toFixed(2)}). Hidden from shoppers at 0.90 or more; nothing in the catalogue was changed.</small> ${f.unhidden?"<b>shown again</b> ":""}${REV?`<button onclick="unhide('${esc(f.product_id)}',${f.unhidden?"true":"false"})">${f.unhidden?"Hide again":"Show to shoppers"}</button>`:""}</div>`).join(""):"<small>None.</small>";

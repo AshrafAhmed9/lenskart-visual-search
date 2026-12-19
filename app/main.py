@@ -246,6 +246,11 @@ def photo(product_id: str, view: str):
     return FileResponse(p)
 
 
+try:  # say what is left of the runtime model budget when the server starts
+    from app import llm as _llm
+    print("Runtime model budget:", _llm.budget(DB, _llm.BEDROCK_CAP_USD if _llm.provider() == "bedrock" else None))
+except Exception as _e:  # noqa: BLE001  informational only
+    print("budget unavailable:", type(_e).__name__)
 from app.judge import router as _judge_router
 app.include_router(_judge_router)
 try:  # the ops page is built separately; mount it when it is there

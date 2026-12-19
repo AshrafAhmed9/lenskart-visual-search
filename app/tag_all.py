@@ -67,7 +67,8 @@ def done_ids(con):
 
 def run(frames, db=DST, workers=WORKERS, cap=CAP, progress=None, llm=None):
     store = tagging.Store(db)
-    llm = llm or llm_mod.ensure_available(llm_mod.BedrockLLM(db, cap=cap, run_id="tagall-" + time.strftime("%H%M%S")))
+    llm = llm or llm_mod.ensure_available(llm_mod.BedrockLLM(db, cap=cap, scope="index",
+                                                                 run_id=llm_mod.INDEX_RUN_PREFIX + time.strftime("%H%M%S")))
     done = done_ids(store.con)
     todo = [p for p in frames if p["product_id"] not in done]
     for p in todo:  # drop earlier failure rows so they are retried (successful views stay cached)

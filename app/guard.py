@@ -15,7 +15,7 @@ import time
 
 import httpx
 
-from app.llm import BEDROCK_CAP_USD, provider, PRICES, SPEND_CAP_USD, TRACES_SQL, bedrock_client, converse_forced, MissingKeyError, cost_usd, load_key
+from app.llm import BEDROCK_CAP_USD, spent_usd, provider, PRICES, SPEND_CAP_USD, TRACES_SQL, bedrock_client, converse_forced, MissingKeyError, cost_usd, load_key
 
 MODEL = "claude-haiku-5-5"
 # LLM_PROVIDER=bedrock: use a model from a different provider than the tagger (Claude tags, Nova guards).
@@ -115,9 +115,9 @@ class Guard:
             return 0.0
         try:
             con = sqlite3.connect(self.db_path)
-            r = con.execute("SELECT COALESCE(SUM(cost_usd),0) FROM traces").fetchone()
+            r = spent_usd(con, "runtime")  # bulk tagging has its own budget
             con.close()
-            return float(r[0])
+            return r
         except sqlite3.Error:
             return 0.0
 

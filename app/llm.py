@@ -48,6 +48,32 @@ CREATE TABLE IF NOT EXISTS traces (
 )"""
 
 
+INDEX_RUN_PREFIX = "tagall-"  # bulk tagging runs (tag_all, ingest) log under this run id
+
+
+def spent_usd(con, scope="all"):
+    """Logged spend from a traces table. Indexing (bulk tagging) and runtime (guard, repair, parse, search)
+    have separate budgets so a big tagging run can't leave the guard with a spent cap."""
+    like = INDEX_RUN_PREFIX + "%"
+    where = {"all": "1=1", "index": "COALESCE(run_id,'') LIKE ?", "runtime": "COALESCE(run_id,'') NOT LIKE ?"}[scope]
+    args = () if scope == "all" else (like,)
+    try:
+        return float(con.execute("SELECT COALESCE(SUM(cost_usd),0) FROM traces WHERE " + where, args).fetchone()[0])
+    except sqlite3.Error:
+        return 0.0
+
+
+def budget(db_path, runtime_cap=None, index_cap=2.0):
+    con = sqlite3.connect(db_path)
+    try:
+        rt, ix = spent_usd(con, "runtime"), spent_usd(con, "index")
+    finally:
+        con.close()
+    cap = BEDROCK_CAP_USD if runtime_cap is None else runtime_cap
+    return {"runtime_cap": cap, "runtime_spent": round(rt, 4), "runtime_left": round(max(0.0, cap - rt), 4),
+            "index_cap": index_cap, "index_spent": round(ix, 4)}
+
+
 class SpendCapError(RuntimeError):
     pass
 
@@ -104,12 +130,13 @@ def image_part(data: bytes, mime: str = "image/jpeg") -> dict:
 
 class LLM:
     def __init__(self, db_path=DEFAULT_DB, run_id=None, api_key=None, post=None,
-                 timeout=60.0, max_attempts=4, backoff=1.0, cap=SPEND_CAP_USD, sleep=time.sleep):
+                 timeout=60.0, max_attempts=4, backoff=1.0, cap=SPEND_CAP_USD, sleep=time.sleep, scope="all"):
         self.db_path = db_path
         self.run_id = run_id or time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
         self._key = api_key
         self._post = post or self._http_post
         self.timeout, self.max_attempts, self.backoff, self.cap = timeout, max_attempts, backoff, cap
+        self.scope = scope
         self._sleep = sleep
         self._lock = threading.Lock()
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
@@ -120,8 +147,7 @@ class LLM:
     # -- spend ---------------------------------------------------------
     def spend(self) -> float:
         with self._lock:
-            r = self._con.execute("SELECT COALESCE(SUM(cost_usd),0) FROM traces").fetchone()
-        return float(r[0])
+            return spent_usd(self._con, self.scope)
 
     def _log(self, step, ref, model, tin, tout, cost, latency_ms, status, attempts):
         with self._lock:
@@ -301,8 +327,8 @@ def converse_forced(client, model, system, user_text, images, schema, name, max_
 class BedrockLLM(LLM):
     """Same interface, retries, traces and cap as LLM, over the Bedrock Converse API."""
 
-    def __init__(self, *a, client=None, cap=BEDROCK_CAP_USD, **kw):
-        super().__init__(*a, cap=cap, **kw)
+    def __init__(self, *a, client=None, cap=BEDROCK_CAP_USD, scope="runtime", **kw):
+        super().__init__(*a, cap=cap, scope=scope, **kw)
         self._client = client
         self.last_error = ""
         self.throttled = 0

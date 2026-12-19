@@ -168,7 +168,7 @@ def state(request: Request):
         for c in open_cases:
             c["conditions"] = json.loads(c["conditions"] or "{}")
         return {"role": _role(request), "reviewer_configured": bool(_pin()), "demo": config.is_demo(con),
-                "live_models": os.environ.get("DEAD_END_LIVE") == "1", "queue": queue, "open_cases": open_cases, "dead_ends": _dead_ends(con), "catalogue_flags": _catalogue_flags(con), "published": published,
+                "live_models": os.environ.get("DEAD_END_LIVE") == "1", "queue": queue, "open_cases": open_cases, "budget": _budget(), "dead_ends": _dead_ends(con), "catalogue_flags": _catalogue_flags(con), "published": published,
                 "actions": acts, "cases": cases, "tiers": policy.TIER_TABLE,
                 "limits": {"writes_per_run": policy.MAX_WRITES_PER_RUN, "fields": list(policy.FIXABLE_FIELDS)}}
     finally:
@@ -240,6 +240,14 @@ def photo(pid: str, view: str):
 
 
 # ---------------------------------------------------------------- dead ends
+def _budget():
+    from app.llm import BEDROCK_CAP_USD, budget, provider
+    try:
+        return budget(_db(), BEDROCK_CAP_USD if provider() == "bedrock" else None)
+    except sqlite3.Error:
+        return None
+
+
 def _catalogue_flags(con):
     """Photos the tagger says are not eyewear (case, cloth). For a person to check; nothing is hidden or edited."""
     try:

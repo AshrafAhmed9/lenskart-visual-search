@@ -41,3 +41,19 @@ def test_cap_refuses(tmp_path):
     llm = mk(tmp_path, FakeClient(), cap=0.0)
     with pytest.raises(SpendCapError):
         llm.call_json("s", "us.amazon.nova-lite-v1:0", "s", "u", [], {})
+
+
+def test_index_and_runtime_budgets_are_separate(tmp_path):
+    from app.guard import Guard
+    from app.llm import budget
+    db = str(tmp_path / "b.db")
+    idx = BedrockLLM(db, client=FakeClient(), scope="index", run_id="tagall-1", cap=0.0001)
+    idx.call_json("s", "us.amazon.nova-lite-v1:0", "s", "u", [], {})  # logs about $0.00008 under the index run
+    idx.call_json("s", "us.amazon.nova-lite-v1:0", "s", "u", [], {})
+    with pytest.raises(SpendCapError):
+        idx.call_json("s", "us.amazon.nova-lite-v1:0", "s", "u", [], {})
+    assert Guard(db_path=db, run_id="g")._spent() == 0.0  # the guard's budget does not see that spend
+    rt = BedrockLLM(db, client=FakeClient(), run_id="r", cap=1.0)
+    assert rt.spend() == 0.0 and rt.call_json("s", "us.amazon.nova-lite-v1:0", "s", "u", [], {}) == {"a": 1}
+    b = budget(db, 1.0)
+    assert b["index_spent"] > 0 and 0 < b["runtime_spent"] < 0.01 and b["runtime_left"] > 0.99

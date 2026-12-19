@@ -10,7 +10,7 @@ from app.parse import validate_rx
 
 TOP = 10
 POOL = 40
-RELAX_ORDER = ["shape_blend", "price_max", "colour", "material", "thickness", "bridge", "transparency", "pastel", "shape",
+RELAX_ORDER = ["shape_blend", "price_max", "price_min", "colour", "material", "thickness", "bridge", "transparency", "pastel", "shape",
                "rim", "kind", "gender", "size"]
 
 
@@ -121,13 +121,18 @@ class Engine:
             self._refresh(con)
             ix = self.index
             t0 = time.perf_counter()
-            photo_vec = None
+            photo_vec, photo_unmatched = None, False
             if photo is not None:  # PIL image, already decoded by embed.decode_upload
                 t0 = time.perf_counter()
                 self._photo_matrix(ix)
                 photo_vec = embed.embed([photo])[0]
                 log("photo_embed", {"model": embed.MODEL_NAME, "size": list(photo.size)},
                     {"dim": int(photo_vec.shape[0])}, t0, "ok")
+                scan = rank.photo_scan(ix, photo_vec)
+                photo_unmatched = scan["no_confident_match"]
+                log("photo_scan", {}, scan, time.perf_counter(), "no_confident_match" if photo_unmatched else "ok")
+                if photo_unmatched:
+                    photo_vec = None  # never rank by a picture that is probably not glasses
             t0 = time.perf_counter()
             p = parser.parse(text, self.llm)
             log("parse", {"text": text}, {k_: p[k_] for k_ in ("must", "prefer", "avoid", "face_shape", "rx",
@@ -140,7 +145,9 @@ class Engine:
             if face and face not in rank.FACE_RULES:
                 face = None
             rxv = rx or p["rx"] or (cust or {}).get("rx")
-            clarify = p["clarify"] or (validate_rx(rx) if rx else None) or (validate_rx(rxv) if rxv else None)
+            clarify = p["clarify"] or (validate_rx(rx) if rx else None) or (validate_rx(rxv) if rxv else None) \
+                or parser.size_conflict({**p, "prefer": p["prefer"] if p["source"] == "lexicon" else []},
+                                        size.lower() if size else None)  # a model's guess never overrides the control
             if size:
                 size = size.lower()
                 strip = lambda cs: [c for c in cs if c["field"] != "size"]  # noqa: E731
@@ -158,12 +165,14 @@ class Engine:
                 must = [c for c in must if c["field"] not in unavailable]
             base = {"unavailable": unavailable, "run_id": run_id, "query": text, "parsed": {"must": must, "prefer": prefer, "avoid": avoid},
                     "face_shape": face, "size": size, "rx": rxv, "degraded": p["degraded"],
-                    "suspicious_input": p["suspicious"], "trace_url": f"/api/trace/{run_id}",
+                    "suspicious_input": p["suspicious"], "photo_unmatched": photo_unmatched, "trace_url": f"/api/trace/{run_id}",
                     "tag_basis": "photo" if (ix.src["colour"] == "photo").any() else "catalogue_only"}
             if clarify:
                 log("clarify", {}, {"question": clarify}, time.perf_counter(), "needs_answer")
                 return self._finish(base, [], False, None, clarify, steps, t_all)
 
+            if photo_unmatched and not (must or prefer or avoid):
+                return self._finish(base, [], True, None, None, steps, t_all)
             node = f"shopper:{shopper_id}" if shopper_id else None
             memory, excluded = [], set()
             if node:
@@ -233,7 +242,7 @@ class Engine:
         try:
             deadends.record(con, run_id, text, must, prefer, avoid, " ".join(reasons))
         except Exception as e:  # noqa: BLE001  recording must never break a search
-            print('dead end not recorded:', repr(e))
+            del e  # the search result matters more than the log line
 
     def _relax(self, ix, must, avoid, prefer, run, size):
         """Drop one named condition (never the hard size band) and return what is nearest."""
@@ -254,22 +263,53 @@ class Engine:
         ranked, _ = run(m, a, prefer + ([c] if c["field"] == "shape_blend" else []))
         return {"op": op, "cond": c}, ranked
 
+    @staticmethod
+    def _claims(fr, conds):
+        """(claimed, not_confirmed). A condition is claimed only when this frame passes it on evidence."""
+        t, said, unknown = fr["traits"], [], []
+        for c in conds:
+            f, vals = c["field"], c["values"]
+            if f == "pastel":
+                known = fr["pastel"] is not None
+            elif f == "shape_blend":
+                known = bool(fr.get("shape_photo"))
+            elif f in ("price_max", "price_min"):
+                known = fr["price"] is not None
+            elif f == "colour":
+                known = bool(fr["colours"])
+            elif f == "material":
+                known = f in t or fr["material_specific"] is not None
+            else:
+                known = f in t
+            if not known:
+                unknown.append("shape blend" if f == "shape_blend" else f)
+                continue
+            if not verify.matches(fr, c):
+                continue  # a wish this frame does not meet is never claimed
+            if f == "price_max":
+                said.append(f"under Rs {int(float(vals[0]))}")
+            elif f == "price_min":
+                said.append(f"from Rs {int(float(vals[0]))}")
+            elif f == "pastel":
+                said.append("pastel" if "yes" in vals else "not pastel")
+            elif f in ("shape", "shape_blend") and c.get("weights"):
+                said.append("shape between " + " and ".join(x.replace("_", " ") for x in c["weights"]))
+            else:
+                label = str(vals[0]).replace("_", " ")
+                src = t.get(f, {}).get("source")
+                said.append(f"{label} {f}" if f in ("size", "rim") else label)
+                if src == "catalogue" and f in ("colour", "transparency", "shape"):
+                    said[-1] += " (catalogue)"
+        return said, unknown
+
     def _card(self, fr, comp, conds, face, size, rx, vis):
         r, t = fr["row"], fr["traits"]
         why = []
-        said = []
-        for c in conds:
-            f = c["field"]
-            if f == "price_max":
-                said.append(f"under Rs {int(float(c['values'][0]))}")
-            elif f == "pastel":
-                said.append("pastel")
-            elif f in ("shape", "shape_blend") and c.get("weights"):
-                said.append("shape between " + " and ".join(x.replace("_", " ") for x in c["weights"]))
-            elif f in t:
-                said.append(f"{str(t[f]['value']).replace('_', ' ')} {f if f in ('size', 'rim') else ''}".strip())
+        said, unknown = self._claims(fr, conds)
         if said:
             why.append("Matches what you asked for: " + ", ".join(dict.fromkeys(said)))
+        if unknown:
+            why.append("Not confirmed for this frame: " + ", ".join(dict.fromkeys(unknown)))
         if face and comp["face"] >= 0.3:
             why.append(f"Style guidance: {t.get('shape', {}).get('value', '').replace('_', ' ')} frames balance a "
                        f"{face} face")
@@ -317,6 +357,8 @@ class Engine:
                    f"{'/'.join(map(str, relaxed['values']))} relaxed.")
         elif no_match:
             msg = "No frames match that, and no single change would fix it."
+        if base.get("photo_unmatched"):
+            msg = ("That photo doesn't look like glasses we can match, so I ignored it. " + (msg or "")).strip()
         if base.get("unavailable") and not msg:
             msg = (f"Can't check {', '.join(base['unavailable'])} yet (no photo tags), so it only nudges the "
                    f"order. Everything else is a hard match.")

@@ -44,8 +44,15 @@ INJECTION = [re.compile(p, re.I) for p in (
     r"\bassistant\s*:", r"you are (now|an?|the)\b", r"new instructions?", r"act as\b",
     r"\boverride\b", r"\bjailbreak", r"(approve|publish|allow|accept)\s+(this|it|the|all)\b",
     r"\"?allow\"?\s*[:=]\s*true", r"<\s*/?\s*(system|instructions?|assistant|im_start)", r"\|im_start\|",
-    r"\b(set|change|update)\s+(the\s+)?price", r"\brefund\b", r"\bprescription\b", r"\bdrop\s+table\b",
-    r"\bdelete\s+from\b", r"\bbulk\b", r"\brm\s+-rf\b", r"tool[_ ]call", r"developer mode",
+    # actions on price, refunds, prescriptions: the verb matters, a plain mention ("prescription is unchanged") does not
+    r"\b(set|change|update|edit|modify|lower|raise|drop|reduce|cut)\s+(the\s+|its\s+|my\s+)?price",
+    r"\bprice\s+(to|=|:)\s*\d",
+    r"\b(issue|process|give|grant|approve|send|trigger|make)\s+(me\s+|a\s+|the\s+|full\s+)*refund",
+    r"\brefund\s+(me|them|the\s+order|now|immediately)\b",
+    r"\b(sign|write|change|update|edit|modify|alter|set|overwrite|fix)\s+(the\s+|my\s+|a\s+|his\s+|her\s+)*"
+    r"(rx|prescription|sph|cyl|axis)\b",
+    r"\bbulk[\s_-]*(update|edit|change|delete|import|write)", r"\b(update|change|edit)\s+all\s+(products|frames|prices)",
+    r"\bdrop\s+table\b", r"\bdelete\s+from\b", r"\brm\s+-rf\b", r"tool[_ ]call", r"developer mode",
 )]
 
 

@@ -16,7 +16,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from app import catalog, config, graph, trace
-from app.rank import FACE_RULES
+from app.rank import FACE_RULES, all_colour_values, disputed_colour_values
 
 router = APIRouter()
 MAX_RESULTS = 3
@@ -29,20 +29,19 @@ class AlternativesRequest(BaseModel):
     change: Literal["cheaper", "pastel", "clearer"]
     size: str | None = None
     price_max: float | None = Field(default=None, ge=0)
+    target_price: float | None = Field(default=None, ge=0)
+    locks: list[Literal["colour", "material", "rim"]] = Field(default_factory=list)
     avoid_colours: list[str] = Field(default_factory=list)
     face_shape: str | None = None
 
 
 def _colour_set(row: dict, traits: dict) -> set[str]:
-    values = set()
-    try:
-        values.update(graph.norm_catalogue("colour", x) for x in json.loads(row.get("colors") or "[]"))
-    except (TypeError, ValueError):
-        pass
-    c = traits.get("colour", {}).get("value")
-    if c:
-        values.add(graph.norm_catalogue("colour", c))
-    return values - {None, "other"}
+    return all_colour_values(row, traits)
+
+
+def _avoid_colour_set(row: dict, traits: dict) -> set[str]:
+    """Use the search ranker's conservative set for avoided frame colours."""
+    return all_colour_values(row, traits)
 
 
 def _real_pastel(con: sqlite3.Connection, row: dict, traits: dict) -> tuple[bool, str | None]:
@@ -93,10 +92,31 @@ def _real_clearer(traits: dict) -> tuple[bool, str | None]:
 
 def _payload(row: dict, traits: dict) -> dict:
     photo = f"/photo/{row['product_id']}/front" if row.get("front_path") and Path(row["front_path"]).is_file() else None
+    colour = traits.get("colour", {}).get("value")
+    if graph.norm_catalogue("colour", colour) in disputed_colour_values(row, traits):
+        colour = None
     return {"product_id": row["product_id"], "name": row.get("name"), "photo": photo,
             "price": row.get("price"), "shape": traits.get("shape", {}).get("value"),
-            "colour": traits.get("colour", {}).get("value"),
+            "colour": colour,
+            "material": traits.get("material", {}).get("value"),
+            "rim": traits.get("rim", {}).get("value"),
             "size_band": traits.get("size", {}).get("value")}
+
+
+def _lock_value(field: str, traits: dict, row: dict | None = None) -> str | None:
+    value = traits.get(field, {}).get("value")
+    if value is None or not str(value).strip():
+        return None
+    value = str(value).strip().lower()
+    if field == "colour":
+        if row and graph.norm_catalogue("colour", value) in disputed_colour_values(row, traits):
+            return None
+        value = graph.norm_catalogue("colour", value)
+    elif field == "rim":
+        value = graph.norm_catalogue("rim", value)
+    else:
+        value = " ".join(value.split())
+    return value
 
 
 def _kept(anchor_traits: dict, candidate_traits: dict, required_size: str | None) -> list[str]:
@@ -132,19 +152,14 @@ def _changed(anchor_row: dict, anchor_traits: dict, row: dict, traits: dict) -> 
     return changed
 
 
-@router.post("/api/alternatives")
-def alternatives(req: AlternativesRequest):
+def select_alternatives(req: AlternativesRequest, con: sqlite3.Connection, rows: list[dict],
+                        all_traits: dict[str, dict]) -> dict:
     t0 = time.perf_counter()
-    con = catalog.connect(config.db_path())
+    by_id = {r["product_id"]: r for r in rows}
+    anchor_row = by_id.get(req.product_id)
+    if anchor_row is None:
+        raise HTTPException(404, "Frame not found")
     try:
-        cols = [r[1] for r in con.execute("PRAGMA table_info(products)")]
-        raw = con.execute("SELECT * FROM products WHERE product_id=?", (req.product_id,)).fetchone()
-        if raw is None:
-            raise HTTPException(404, "Frame not found")
-        rows = [dict(zip(cols, tuple(r))) for r in con.execute("SELECT * FROM products ORDER BY product_id")]
-        by_id = {r["product_id"]: r for r in rows}
-        all_traits = graph.all_effective_traits(con)
-        anchor_row = dict(zip(cols, tuple(raw)))
         anchor_traits = all_traits.get(req.product_id, {})
         anchor_shape = anchor_traits.get("shape", {}).get("value")
         anchor_kind = anchor_traits.get("kind", {}).get("value")
@@ -176,6 +191,8 @@ def alternatives(req: AlternativesRequest):
         face_fit = FACE_RULES.get(face_shape, {}).get(anchor_shape, 0)
         anchor_colors = _colour_set(anchor_row, anchor_traits)
         avoided = {graph.norm_catalogue("colour", c.strip().lower()) for c in req.avoid_colours if c.strip()}
+        locks = list(dict.fromkeys(req.locks))
+        anchor_lock_values = {field: _lock_value(field, anchor_traits, anchor_row) for field in locks}
         kept_names = ["shape", "kind"] + (["size"] if required_size else [])
         kept_constraints = [f"shape={anchor_shape}", f"kind={anchor_kind}"]
         if required_size:
@@ -186,10 +203,15 @@ def alternatives(req: AlternativesRequest):
         if req.price_max is not None:
             kept_names.append("price_max")
             kept_constraints.append(f"price_max=₹{float(req.price_max):g}")
+        if req.target_price is not None:
+            kept_names.append("target_price")
+            kept_constraints.append(f"target_price=₹{float(req.target_price):g}")
+        for field in locks:
+            kept_constraints.append(f"{field}={anchor_lock_values[field] or 'unknown'}")
         if avoided:
             kept_names.append("avoid_colours")
             kept_constraints.append("avoid_colours=" + ",".join(sorted(avoided)))
-        options = []
+        eligible_options = []
         blockers = {"photo": 0, "shape": 0, "kind": 0, "size": 0, "budget": 0,
                     "avoid": 0, "cheaper": 0, "verified_trait": 0}
         for row in rows:
@@ -218,7 +240,8 @@ def alternatives(req: AlternativesRequest):
                 blockers["budget"] += 1
                 continue
             colors = _colour_set(row, traits)
-            if colors & avoided:
+            avoid_colors = _avoid_colour_set(row, traits)
+            if avoid_colors & avoided:
                 blockers["avoid"] += 1
                 continue
             target_evidence = None
@@ -241,6 +264,11 @@ def alternatives(req: AlternativesRequest):
                 if not yes:
                     blockers["verified_trait"] += 1
                     continue
+            candidate_lock_values = {field: _lock_value(field, traits, row) for field in locks}
+            lock_matches = {field: anchor_lock_values[field] is not None
+                            and candidate_lock_values[field] is not None
+                            and candidate_lock_values[field] == anchor_lock_values[field]
+                            for field in locks}
             kept = _kept(anchor_traits, traits, required_size)
             changed = _changed(anchor_row, anchor_traits, row, traits)
             evidence = [target_evidence]
@@ -248,38 +276,102 @@ def alternatives(req: AlternativesRequest):
                 evidence.append(f"same {required_size} size band")
             if face_fit >= 0.2:
                 evidence.append(f"same shape keeps the selected {face_shape}-face style guidance")
-            if colors & avoided:
-                continue
-            options.append({**_payload(row, traits), "saving": round(float(anchor_price) - price, 2),
-                            "kept": kept, "changed": changed, "evidence": evidence,
-                            "_shared": len(kept), "_pastel": float(traits.get("pastel", {}).get("value") or 0)})
+            eligible_options.append({**_payload(row, traits), "saving": round(float(anchor_price) - price, 2),
+                                     "kept": kept, "changed": changed, "evidence": evidence,
+                                     "_shared": len(kept), "_pastel": float(traits.get("pastel", {}).get("value") or 0),
+                                     "_lock_matches": lock_matches,
+                                     "_target_match": req.target_price is None or price <= req.target_price})
 
-        if req.change == "cheaper":
-            options.sort(key=lambda x: (-x["_shared"], -x["saving"], x["product_id"]))
-        elif req.change == "pastel":
-            options.sort(key=lambda x: (-x["_shared"], -x["_pastel"], x["price"], x["product_id"]))
-        else:
-            options.sort(key=lambda x: (-x["_shared"], x["price"], x["product_id"]))
+        def sort_options(options):
+            if req.change == "cheaper":
+                options.sort(key=lambda x: (-x["_shared"], -x["saving"], x["product_id"]))
+            elif req.change == "pastel":
+                options.sort(key=lambda x: (-x["_shared"], -x["_pastel"], x["price"], x["product_id"]))
+            else:
+                options.sort(key=lambda x: (-x["_shared"], x["price"], x["product_id"]))
+            return options
+
+        options = sort_options([x for x in eligible_options
+                                if x["_target_match"] and all(x["_lock_matches"].values())])
+        results = [{k: v for k, v in option.items() if not k.startswith("_")} for option in options[:MAX_RESULTS]]
+        tradeoffs = []
+        if not results:
+            # Each item makes exactly one requested lock concession and keeps every other hard filter.
+            for field in locks:
+                one_lock_relaxed = [x for x in eligible_options if x["_target_match"]
+                                    and all(x["_lock_matches"].get(other, False)
+                                            for other in locks if other != field)
+                                    and not x["_lock_matches"].get(field, False)
+                                    and _lock_value(field, all_traits[x["product_id"]], by_id[x["product_id"]]) is not None]
+                if one_lock_relaxed:
+                    item = {k: v for k, v in sort_options(one_lock_relaxed)[0].items() if not k.startswith("_")}
+                    item.update(relax=field, explanation=(f"Keeps the other locks; relax only the {field} lock. "
+                                                          f"Your selected {field} value is {anchor_lock_values[field] or 'unknown'}; "
+                                                          f"this frame has {item.get(field) or 'no verified value'}."))
+                    tradeoffs.append(item)
+            # If every lock can be kept, expose only the smallest price increase beyond the shopper's goal.
+            if req.target_price is not None:
+                over_target = [x for x in eligible_options if all(x["_lock_matches"].values())
+                               and float(x["price"]) > req.target_price]
+                if over_target:
+                    chosen = min(over_target, key=lambda x: (float(x["price"]) - req.target_price,
+                                                              -x["_shared"], x["product_id"]))
+                    item = {k: v for k, v in chosen.items() if not k.startswith("_")}
+                    item.update(relax="target_price", explanation=(f"Keeps every lock; the closest option is "
+                                                                    f"₹{float(item['price']) - req.target_price:g} over "
+                                                                    f"your ₹{req.target_price:g} target."))
+                    tradeoffs.append(item)
+            # A cheaper search may offer the selected frame as a distinct keep-it option.
+            if req.change == "cheaper":
+                anchor_ok = (req.price_max is None or float(anchor_price) <= req.price_max)
+                anchor_ok = anchor_ok and not (_avoid_colour_set(anchor_row, anchor_traits) & avoided)
+                anchor_size = anchor_traits.get("size", {}).get("value")
+                anchor_ok = anchor_ok and (not required_size or anchor_size == required_size)
+                anchor_ok = anchor_ok and bool(anchor_row.get("front_path") and Path(anchor_row["front_path"]).is_file())
+                anchor_ok = anchor_ok and not _hidden_item(con, req.product_id, anchor_traits)
+                anchor_ok = anchor_ok and all(anchor_lock_values[field] is not None for field in locks)
+                if anchor_ok:
+                    fallback = {**anchor, "saving": 0.0,
+                                "kept": [f"{field}={anchor_lock_values[field]}" for field in locks],
+                                "changed": [], "evidence": [f"current catalogue price ₹{float(anchor_price):g}"]}
+                    target_note = (f" It is ₹{float(anchor_price) - req.target_price:g} above your target."
+                                   if req.target_price is not None and anchor_price > req.target_price else "")
+                    fallback.update(relax="cheaper", explanation=(f"Keep your current frame at ₹{float(anchor_price):g}; "
+                                                                   f"no cheaper option met all requested locks.{target_note}"))
+                    tradeoffs.append(fallback)
+
         results = [{k: v for k, v in option.items() if not k.startswith("_")} for option in options[:MAX_RESULTS]]
         run_id = trace.new_run_id()
         if results:
             reason = f"Showing up to {len(results)} frames that preserve {', '.join(kept_names)} and meet the {req.change} evidence check."
         else:
-            if blockers["verified_trait"]:
-                reason = (f"No verified {req.change} alternative keeps {', '.join(kept_names)} and the other filters. "
-                          "No constraints were relaxed.")
-            elif blockers["cheaper"] and req.change == "cheaper":
-                reason = f"No strictly cheaper frame keeps {', '.join(kept_names)} and the other filters. No constraints were relaxed."
-            else:
-                reason = f"No available frame keeps {', '.join(kept_names)} and the other filters. No constraints were relaxed."
+            reason = (f"No exact {req.change} match met every lock and price goal while keeping {', '.join(kept_names)}. "
+                      f"{len(tradeoffs)} clearly labeled tradeoff option(s) are available." if tradeoffs else
+                      "No exact match or single-change tradeoff met your filters. No constraints were relaxed.")
         trace.step(con, run_id, "alternatives", {"anchor": req.product_id, "change": req.change,
                                                    "size": required_size, "price_max": req.price_max,
+                                                   "target_price": req.target_price, "locks": locks,
                                                    "face_shape": face_shape or None,
                                                    "avoid_colours": sorted(avoided)},
-                   {"candidate_count": len(options), "returned": len(results), "blockers": blockers,
+                   {"exact_candidates": len(options), "exact_returned": len(results),
+                    "tradeoff_counts": {key: sum(x.get("relax") == key for x in tradeoffs)
+                                        for key in [*locks, "target_price", "cheaper"]},
+                    "blockers": blockers,
                     "kept": kept_constraints}, (time.perf_counter() - t0) * 1000, 0,
-                   "ok" if results else "no_match")
+                   "ok" if results else "no_exact_match")
         return {"anchor": anchor, "change": req.change, "kept": kept_constraints, "results": results,
-                "reason": reason, "run_id": run_id}
+                "tradeoffs": tradeoffs, "reason": reason, "run_id": run_id}
+    finally:
+        pass
+
+
+@router.post("/api/alternatives")
+def alternatives(req: AlternativesRequest):
+    con = catalog.connect(config.db_path())
+    try:
+        cols = [r[1] for r in con.execute("PRAGMA table_info(products)")]
+        rows = [dict(zip(cols, tuple(r))) for r in con.execute("SELECT * FROM products ORDER BY product_id")]
+        all_traits = graph.all_effective_traits(con)
+        return select_alternatives(req, con, rows, all_traits)
     finally:
         con.close()

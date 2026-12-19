@@ -185,10 +185,12 @@ def test_running_twice_has_no_second_effect(tmp_path):
 
 
 def test_in_between_shape_keeps_its_weights_and_rollback_restores_old_state(tmp_path):
-    db = make_db(tmp_path, [("F1", "Plain A", "black", "oval"), ("F2", "Plain B", "black", "round")])
+    db = make_db(tmp_path, [("F1", "Plain A", "black", "rectangle"), ("F2", "Plain B", "black", "round")])
     eng = Engine(db)
     first = eng.search("frames between rectangle and square")
-    assert first["no_match"] and first["relaxed"]["field"] == "shape_blend"  # neither frame is either shape
+    assert first["no_match"] and first["exact_count"] == 0  # no frame has a measured blend
+    assert [c["product_id"] for c in first["results"]] == ["F1"] and first["results"][0]["close_match"]
+    assert "no blend measured" in first["results"][0]["why"][0]
     blend = view(shape="rectangle")
     blend["shape"]["weights"] = {**{s: 0.0 for s in blend["shape"]["weights"]}, "rectangle": 0.55, "square": 0.45}
     out = run(db, Vision({"F1": blend, "F2": view(shape="round")}))

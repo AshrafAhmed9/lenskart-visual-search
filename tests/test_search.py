@@ -285,7 +285,8 @@ def test_overlap_blend_beats_pure_shapes(eng):
     r = eng.search("somewhere between round and square", trace_on=False)
     got = ids(r)
     assert not r["no_match"]
-    assert got[:2] == ["P0002", "P0003"]  # measured blends first, then the pure round and square frames
+    assert got[:2] == ["P0002", "P0003"] and r["exact_count"] == 2  # pure shapes are not exact
+    assert all(c["close_match"] for c in r["results"][2:])
     ix = eng.index
     pure = ix.overlap([ix.pos["P0000"]], {"round": .5, "square": .5})[0]
     blend = ix.overlap([ix.pos["P0002"]], {"round": .5, "square": .5})[0]
@@ -296,19 +297,19 @@ def test_overlap_blend_beats_pure_shapes(eng):
 
 def test_blend_needs_both_shapes_at_least_point_two(eng):
     put_shapes(eng, {"P0000": {"round": 0.85, "square": 0.15}, "P0002": {"round": 0.8, "square": 0.2}})
-    got = ids(eng.search("between round and square", trace_on=False))
-    assert got[0] == "P0002" and "P0000" in got  # 0.15 square is no measured blend, but round is a named shape
+    r = eng.search("between round and square", trace_on=False)
+    assert [c["product_id"] for c in r["results"] if not c["close_match"]] == ["P0002"]
     fr = eng.index.frame(eng.index.pos["P0000"])
-    assert verify.matches(fr, {"field": "shape_blend", "values": ["round", "square"]})
-    assert not eng.index.blend_real([eng.index.pos["P0000"]], ["round", "square"])[0]
+    assert not verify.matches(fr, {"field": "shape_blend", "values": ["round", "square"]})
+    assert "P0000" in ids(r)  # round is a named shape, so it is offered, labelled close
 
 
 def test_blend_catalogue_only_is_marked_nearest(eng):
     r = eng.search("between round and square", trace_on=False)
-    assert not r["no_match"] and r["results"]
+    assert r["no_match"] and r["exact_count"] == 0 and r["results"]
     for c in r["results"]:
-        claim = next(w for w in c["why"] if w.startswith("Matches"))
-        assert "closest:" in claim and "no blend measured" in claim and "photo weights" not in claim
+        assert c["close_match"] and "closest:" in c["why"][0] and "no blend measured" in c["why"][0]
+        assert not any("photo weights" in w for w in c["why"])
 
 
 # ---- photo search ----

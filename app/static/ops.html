@@ -60,6 +60,7 @@ small,.muted{color:#666} textarea,input,select{font:inherit;padding:6px;max-widt
 <p class="help">Every published fix adds a check. A new fix is blocked if it would break one.</p><div class="scroll" id="cases"></div>
 </main>
 <script>
+async function unhide(pid,hide){await fetch('/ops/api/unhide',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({product_id:pid,hide:hide})});location.reload()}
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const hdr=()=>({"Content-Type":"application/json"});
@@ -88,7 +89,7 @@ async function load(){
  if(DEMO&&!LIVE){b="Demo copy: repairs here use a simulated model and never touch the real catalogue. "+b;$("banner").className="demo"}else if(!LIVE){b="Repairs are switched off on this database: a model key is needed. "+b;$("banner").className=""}else $("banner").className="";
  $("banner").textContent=b;
  const canRun=REV&&(DEMO||LIVE);
- $("flags").innerHTML=(s.catalogue_flags||[]).length?(s.catalogue_flags||[]).map(f=>`<div class="card"><b>${esc(f.product_id)}</b> ${esc(f.name||"")} <small>photo looks like: ${esc(f.item_type)} (model confidence ${Number(f.confidence).toFixed(2)}). Please check; nothing was changed or hidden.</small></div>`).join(""):"<small>None.</small>";
+ $("flags").innerHTML=(s.catalogue_flags||[]).length?(s.catalogue_flags||[]).map(f=>`<div class="card"><b>${esc(f.product_id)}</b> ${esc(f.name||"")} <small>photo looks like: ${esc(f.item_type)} (model confidence ${Number(f.confidence).toFixed(2)}). Hidden from shoppers at 0.90 or more; nothing in the catalogue was changed.</small> ${f.unhidden?"<b>shown again</b> ":""}${REV?`<button onclick="unhide('${esc(f.product_id)}',${f.unhidden?"true":"false"})">${f.unhidden?"Hide again":"Show to shoppers"}</button>`:""}</div>`).join(""):"<small>None.</small>";
  $("dead").innerHTML=s.dead_ends.map(d=>{const rep=d.report;return `<div class="card"><div class="fx"><b>${esc(d.query)}</b> <span class="pill ${esc(d.status)}">${esc(STATUS[d.status]||d.status)}</span> ${d.simulated?SIM:""}</div>
   <small>Seen ${d.occurrences} time${d.occurrences==1?"":"s"}. Why it is listed: ${esc(REASON(d.reason))}.</small><br>
   ${d.note?`<div>${esc(d.note)}</div>`:""}

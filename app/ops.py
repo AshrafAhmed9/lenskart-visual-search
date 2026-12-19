@@ -243,12 +243,34 @@ def photo(pid: str, view: str):
 def _catalogue_flags(con):
     """Photos the tagger says are not eyewear (case, cloth). For a person to check; nothing is hidden or edited."""
     try:
-        return _rows(con, "SELECT t.product_id, p.name, t.value AS item_type, t.confidence FROM tags t "
+        con.execute("CREATE TABLE IF NOT EXISTS item_unhidden (product_id TEXT PRIMARY KEY, ts REAL)")
+        return _rows(con, "SELECT t.product_id, p.name, t.value AS item_type, t.confidence, "
+                          "EXISTS(SELECT 1 FROM item_unhidden u WHERE u.product_id=t.product_id) AS unhidden "
+                          "FROM tags t "
                           "JOIN products p ON p.product_id=t.product_id WHERE t.trait='item_type' "
                           "AND t.value NOT IN ('frame','sunglasses') AND t.source LIKE 'vision%' "
                           "ORDER BY t.product_id LIMIT 100")
     except sqlite3.Error:
         return []
+
+
+@router.post("/ops/api/unhide")
+def unhide(body: dict, request: Request):
+    """A reviewer puts a hidden non-frame back into shopper results (hide=false) or hides it again."""
+    if _role(request) != "catalogue":
+        return JSONResponse({"decision": "deny", "reasons": ["reviewer login required"]}, status_code=403)
+    pid, hide = body.get("product_id"), body.get("hide") is True
+    con = _con()
+    try:
+        con.execute("CREATE TABLE IF NOT EXISTS item_unhidden (product_id TEXT PRIMARY KEY, ts REAL)")
+        if hide:
+            con.execute("DELETE FROM item_unhidden WHERE product_id=?", (pid,))
+        else:
+            con.execute("INSERT OR REPLACE INTO item_unhidden VALUES (?,?)", (str(pid), time.time()))
+        con.commit()
+        return {"ok": True, "product_id": pid, "hidden": hide}
+    finally:
+        con.close()
 
 
 def _dead_ends(con):

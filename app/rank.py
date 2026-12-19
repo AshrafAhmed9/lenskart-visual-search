@@ -50,6 +50,8 @@ BAND_MM = {"small": 131.0, "medium": 136.0, "large": 142.0}  # centres of catalo
 CAT = ["colour", "transparency", "shape", "size", "rim", "material", "thickness", "bridge", "gender", "kind"]
 MEM_KEYS = ["colour", "shape", "material", "rim", "thickness"]
 SOFT = ("style", "occasion")  # opinion lists from photo tags; only ever preferences
+HIDDEN_ITEMS = ("lens_case", "accessory", "other")  # item_type values kept out of shopper results...
+HIDE_CONF = 0.9  # ...when the photo tag is at least this sure, unless a reviewer unhid the frame
 LOOK_TRAITS = {"colour", "transparency", "pastel", "shape", "thickness", "bridge"}
 TOK = re.compile(r"[a-z0-9]+")
 
@@ -123,6 +125,14 @@ class Index:
             self.soft[f] = [set(filter(None, str(t[f]["value"]).split(","))) if f in t else set()
                             for t in self.traits]
             self.soft_conf[f] = np.array([t[f]["confidence"] or 0.0 if f in t else 0.0 for t in self.traits], float)
+        unhid = set()
+        if con.execute("SELECT 1 FROM sqlite_master WHERE name='item_unhidden'").fetchone():
+            unhid = {r[0] for r in con.execute("SELECT product_id FROM item_unhidden")}
+        self.not_eyewear = np.array(
+            [(t.get("item_type") or {}).get("source") == "photo" and p not in unhid
+             and (t.get("item_type") or {}).get("value") in HIDDEN_ITEMS
+             and ((t.get("item_type") or {}).get("confidence") or 0) >= HIDE_CONF
+             for p, t in zip(self.ids, self.traits)], bool)
         self.price = np.array([np.nan if r.get("price") is None else r["price"] for r in rows], float)
         self.width = np.array([np.nan if r.get("frame_width_mm") is None else r["frame_width_mm"] for r in rows], float)
         self.lens = np.array([np.nan if r.get("lens_width_mm") is None else r["lens_width_mm"] for r in rows], float)
@@ -231,7 +241,7 @@ class Index:
 
     # -- ranking -------------------------------------------------------
     def candidates(self, must, avoid):
-        ok = np.ones(len(self), bool)
+        ok = ~self.not_eyewear
         for c in must:
             ok &= self.mask(c)
         for c in avoid:
@@ -247,6 +257,7 @@ class Index:
             if pid in self.pos:
                 ok = ok.copy()
                 ok[self.pos[pid]] = False
+        ok = ok & ~self.not_eyewear
         idx = np.nonzero(ok)[0]
         if idx.size == 0:
             return []
@@ -337,4 +348,6 @@ def signature(con):
         if con.execute("SELECT 1 FROM sqlite_master WHERE name='edges'").fetchone() else (0, 0)
     b = con.execute("SELECT COUNT(*),COALESCE(MAX(created_at),0) FROM tags").fetchone() \
         if con.execute("SELECT 1 FROM sqlite_master WHERE name='tags'").fetchone() else (0, 0)
-    return tuple(a) + tuple(b)
+    u = con.execute("SELECT COUNT(*) FROM item_unhidden").fetchone() \
+        if con.execute("SELECT 1 FROM sqlite_master WHERE name='item_unhidden'").fetchone() else (0,)
+    return tuple(a) + tuple(b) + tuple(u)

@@ -93,16 +93,27 @@ def tagged(tmp_path):
     return db
 
 
-def test_party_query_ranks_tagged_party_frame_with_suggestion_and_flags_non_eyewear_without_hiding(tagged):
+def test_party_query_ranks_tagged_party_frame_with_suggestion_and_hides_sure_non_eyewear_and_flags_doubtful(tagged):
     eng = Engine(tagged)
     r = eng.search("frames for a party", trace_on=False)
     ids = [c["product_id"] for c in r["results"]]
-    assert ids[0] == "P0000" and "P0002" in ids  # item_type never hides a frame; it flags it for a person
-    flagged = next(c for c in r["results"] if c["product_id"] == "P0002")
-    assert any("flagged: may not be a frame" in w for w in flagged["warnings"])
+    assert ids[0] == "P0000" and "P0002" not in ids  # a 0.95-sure lens case is hidden from shoppers
     from app import ops
-    q = ops._catalogue_flags(sqlite3.connect(tagged))
-    assert [f["product_id"] for f in q] == ["P0002"] and q[0]["item_type"] == "lens_case"
+    con = sqlite3.connect(tagged)
+    q = ops._catalogue_flags(con)
+    assert [f["product_id"] for f in q] == ["P0002"] and q[0]["item_type"] == "lens_case" and not q[0]["unhidden"]
+    # a reviewer shows it again: it returns to results, still carrying the warning
+    con.execute("INSERT INTO item_unhidden VALUES ('P0002', 0)")
+    con.commit()
+    r2 = Engine(tagged).search("frames for a party", trace_on=False)
+    flagged = next(c for c in r2["results"] if c["product_id"] == "P0002")
+    assert any("flagged: may not be a frame" in w for w in flagged["warnings"])
+    # a doubtful call (0.7) is never hidden, only flagged
+    con.execute("DELETE FROM item_unhidden")
+    con.execute("UPDATE tags SET confidence=0.7 WHERE product_id='P0002' AND trait='item_type'")
+    con.commit()
+    r3 = Engine(tagged).search("frames for a party", trace_on=False)
+    assert "P0002" in [c["product_id"] for c in r3["results"]]
     why = " ".join(r["results"][0]["why"])
     assert "Suggestion, party:" in why and "confidence" in why and "bold" in why
     assert r["parsed"]["must"] == []

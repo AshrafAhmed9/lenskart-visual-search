@@ -65,3 +65,22 @@ def test_not_light_pink_preserves_the_avoid():
     parsed = lexicon_parse("not light pink frames")
     assert {"field": "pastel", "values": ["yes"]} in parsed["avoid"]
     assert {"field": "colour", "values": ["pink"]} in parsed["must"]
+
+
+def test_cyan_maps_to_blue():
+    from app.parse import parse
+    r = parse("cyan frames", use_cache=False)
+    assert {"field": "colour", "values": ["blue"]} in r["must"]
+    assert r["unrecognised"] == []
+
+
+def test_hinglish_red_and_rose_gold():
+    from app.parse import parse
+    r = parse("lal wala chashma", use_cache=False)
+    assert {"field": "colour", "values": ["red"]} in r["must"] and r["unrecognised"] == []
+    assert {"field": "colour", "values": ["pink"]} in parse("rose gold frames", use_cache=False)["must"]
+
+
+def test_unknown_word_is_reported():
+    from app.parse import parse
+    assert parse("xyzzy frames", use_cache=False)["unrecognised"] == ["xyzzy"]

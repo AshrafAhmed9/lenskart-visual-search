@@ -106,6 +106,7 @@ async function go(){
    $("meta").textContent="";$("note").textContent=m;$("note").style.display="block";return}r=await res.json()}
  catch(e){$("meta").textContent="Could not reach the server.";return}
  run=r.run_id;lastSearch=r;closeCompare();
+ {let u=$("unk");if(!u){u=document.createElement("p");u.id="unk";u.style.cssText="margin:6px 0 0;font-size:13px;color:#687587";$("f").after(u)}const w=r.unrecognised||[];u.textContent=w.length?"Didn't recognise: "+w.join(", ")+". Showing results without it.":""}
  if(r.clarify){$("note").className="q";$("note").innerHTML="<b>One question first.</b> "+esc(r.clarify)+"<br><small>Change your request or the numbers above, then search again.</small>";$("note").style.display="block";$("meta").textContent="";return}
  summary(r);
  if(r.no_match&&!r.results.length){const all=[...(r.parsed.must||[]).map(c=>chip(c)),...(r.parsed.avoid||[]).map(c=>chip(c,"no"))].join("");

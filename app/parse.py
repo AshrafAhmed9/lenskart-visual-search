@@ -39,7 +39,10 @@ _C = {k: v for k, v in COLOR.items() if v != "transparent"}
 _C.update({"tortoiseshell": "tortoise", "navy": "blue", "maroon": "red", "burgundy": "red", "teal": "green", "olive": "green",
            "lavender": "purple", "lilac": "purple", "peach": "orange", "mint": "green", "cream": "white",
            "beige": "brown", "tan": "brown", "kali": "black", "gola": "gold", "sona": "gold",
-           "gulabi": "pink", "gunmetall": "gunmetal"})
+           "gulabi": "pink", "gunmetall": "gunmetal", "cyan": "blue", "aqua": "blue", "turquoise": "blue",
+           "sky": "blue", "skyblue": "blue", "wine": "red", "mustard": "yellow", "nude": "brown",
+           "champagne": "gold", "rosegold": "pink", "charcoal": "grey", "ivory": "white", "coral": "orange",
+           "magenta": "pink", "fuchsia": "pink"})
 _S = {k: ("browline" if v == "clubmaster" else v.replace(" ", "_")) for k, v in SHAPE.items()}
 _S.update({"cateye": "cat_eye", "cat_eye": "cat_eye", "wayfarer": "square", "rectangular": "rectangle"})
 _M = {k: v[1] for k, v in MATERIAL.items()}
@@ -80,6 +83,13 @@ _FILLER = set(STOP) | {"wala", "wali", "wale", "chahiye", "chahie", "dikhao", "d
                        "want", "need", "looking", "for", "a", "an", "the", "of", "in", "my", "i", "bit",
                        "something", "some", "hai", "ho", "se", "ko", "aur", "ya", "and", "or", "but", "pair",
                        "kuch", "koi", "is", "are", "to", "on", "that", "look", "looks", "good", "nice", "more"}
+# Plain words that carry no frame condition and should not be reported as unrecognised.
+_IGNORED = {"very", "light", "lighter", "pale", "paler", "under", "below", "above", "over", "between", "from",
+            "than", "less", "with", "without", "can", "you", "please", "pls", "also", "like", "one", "ones",
+            "all", "any", "it", "its", "be", "this", "these", "those", "just", "only", "so", "too", "up",
+            "budget", "rs", "inr", "k", "rupees", "face", "shaped", "shape", "right", "left", "eye", "if",
+            "possible", "prefer", "preferably", "ideally", "maybe", "bonus", "would", "better", "have",
+            "has", "get", "give", "find", "see", "search", "at", "by", "as", "am", "we", "they"}
 VOCAB = {}
 for _d, _k in ((_C, "colour"), (_S, "shape"), (_M, "material"), (KIND, "kind"), (_GENDER, "gender"),
                (_SIZE, "size"), (_T, "trait"), (_SO, "softlook")):
@@ -358,10 +368,11 @@ def lexicon_parse(text):
     # A light/pale adjective only implies pastel when it modifies a supported hue. Keep
     # unrelated uses such as "lighter frames" and "lightweight" out of pastel intent.
     t = _PASTEL_SHADE_WORD.sub("pastel ", t)
+    t = t.replace("rose gold", "rosegold").replace("sky blue", "skyblue")
     t = t.replace("cat eye", "cateye").replace("cat-eye", "cateye").replace("see through", "seethrough")
     t = t.replace("see-through", "seethrough").replace("semi transparent", "translucent")
     t = t.replace("semi-transparent", "translucent")
-    conds, clarify = _Conds(), None
+    conds, clarify, unknown = _Conds(), None, []
     t, prices, price_q = extract_prices(t)
     for f_, v_ in prices.items():
         conds.add("must", f_, v_)
@@ -414,6 +425,9 @@ def lexicon_parse(text):
                 continue
             kind = VOCAB.get(w)
             if not kind:
+                if (w not in _FILLER and w not in NEG_AFTER and w not in _IGNORED and not w.isdigit()
+                        and w not in unknown):
+                    unknown.append(w)
                 continue
             after = i + 1 < len(words) and words[i + 1] in NEG_AFTER
             op = "avoid" if (neg or after) else mark
@@ -449,7 +463,7 @@ def lexicon_parse(text):
                     if not c["values"]:
                         lst.remove(c)
     return {"must": must, "prefer": prefer, "avoid": conds.out("avoid"),
-            "face_shape": face, "rx": rx, "clarify": rx_q or price_q}
+            "face_shape": face, "rx": rx, "clarify": rx_q or price_q, "unrecognised": unknown}
 
 
 def conflicts(must, avoid):
@@ -524,7 +538,8 @@ def parse(text, llm=None, use_cache=True):
         try:
             obj = llm.call_json("parse", MODEL, SYSTEM, text or "", [], SCHEMA, "conditions")
             conds, face = _clean_llm(obj)
-            res.update(conds, face_shape=face or lex["face_shape"], degraded=False, source="llm")
+            res.update(conds, face_shape=face or lex["face_shape"], degraded=False, source="llm",
+                       unrecognised=[])  # the model reads words the lexicon doesn't know
         except (LLMError, MissingKeyError, SpendCapError, BadJSONError, AttributeError, TypeError):
             pass  # keep the lexicon result, marked degraded
     res["clarify"] = res["clarify"] or conflicts(res["must"], res["avoid"])

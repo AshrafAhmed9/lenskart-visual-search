@@ -189,7 +189,7 @@ class Engine:
                 must = [c for c in must if c["field"] not in unavailable]
             base = {"unavailable": unavailable, "run_id": run_id, "query": text, "parsed": {"must": must, "prefer": prefer, "avoid": avoid},
                     "face_shape": face, "size": size, "rx": rxv, "degraded": p["degraded"],
-                    "suspicious_input": p["suspicious"], "photo_unmatched": photo_unmatched, "trace_url": f"/api/trace/{run_id}",
+                    "suspicious_input": p["suspicious"], "unrecognised": p.get("unrecognised") or [], "photo_unmatched": photo_unmatched, "trace_url": f"/api/trace/{run_id}",
                     "tag_basis": "photo" if (ix.src["colour"] == "photo").any() else "catalogue_only"}
             if clarify:
                 log("clarify", {}, {"question": clarify}, time.perf_counter(), "needs_answer")

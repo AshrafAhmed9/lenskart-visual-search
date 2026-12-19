@@ -231,7 +231,7 @@ def unmarked(tmp_path):
 
 def snapshot(db):
     have = {r[0] for r in rows(db, "SELECT name FROM sqlite_master WHERE type='table'")}
-    return [rows(db, "SELECT COUNT(*) FROM %s" % t)[0][0] if t in have else None
+    return [rows(db, "SELECT COUNT(*) FROM %s" % t)[0][0] if t in have else 0
             for t in ("fixes", "tag_candidates", "regression_cases", "edges")]
 
 

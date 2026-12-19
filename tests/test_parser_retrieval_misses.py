@@ -84,3 +84,16 @@ def test_hinglish_red_and_rose_gold():
 def test_unknown_word_is_reported():
     from app.parse import parse
     assert parse("xyzzy frames", use_cache=False)["unrecognised"] == ["xyzzy"]
+
+
+import pytest
+
+
+@pytest.mark.parametrize("q,colour", [
+    ("rose gold frames", "pink"), ("rose-gold frames", "pink"), ("rosegold frames", "pink"),
+    ("sky blue frames", "blue"), ("sky-blue frames", "blue"), ("skyblue frames", "blue"),
+])
+def test_hyphenated_and_spaced_colour_phrases_match(q, colour):
+    from app.parse import parse
+    r = parse(q, use_cache=False)
+    assert {"field": "colour", "values": [colour]} in r["must"]

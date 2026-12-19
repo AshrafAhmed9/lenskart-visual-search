@@ -368,7 +368,8 @@ def lexicon_parse(text):
     # A light/pale adjective only implies pastel when it modifies a supported hue. Keep
     # unrelated uses such as "lighter frames" and "lightweight" out of pastel intent.
     t = _PASTEL_SHADE_WORD.sub("pastel ", t)
-    t = t.replace("rose gold", "rosegold").replace("sky blue", "skyblue")
+    t = re.sub(r"\b(rose)[ -]?(gold)\b", r"\1\2", t)
+    t = re.sub(r"\b(sky)[ -]?(blue)\b", r"\1\2", t)
     t = t.replace("cat eye", "cateye").replace("cat-eye", "cateye").replace("see through", "seethrough")
     t = t.replace("see-through", "seethrough").replace("semi transparent", "translucent")
     t = t.replace("semi-transparent", "translucent")

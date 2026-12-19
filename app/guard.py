@@ -9,6 +9,7 @@ Set GUARD_DISABLED=1 to force "unavailable" (no model call).
 """
 import json
 import os
+import re
 import sqlite3
 import time
 
@@ -32,13 +33,24 @@ SYSTEM = (
 )
 
 
+# Structured output as documented at platform.claude.com/docs/en/build-with-claude/structured-outputs:
+# output_config.format with type json_schema, no beta header. parse_verdict below still checks the reply.
+OUTPUT_FORMAT = {"type": "json_schema", "schema": {
+    "type": "object", "additionalProperties": False, "required": ["allow", "risk", "reason"],
+    "properties": {"allow": {"type": "boolean"}, "risk": {"type": "string", "enum": list(RISKS)},
+                   "reason": {"type": "string"}}}}
+FENCE = re.compile(r"^```(?:json)?\s*\n(\{.*\})\s*\n?```$", re.S)
+
+
 class GuardUnavailable(RuntimeError):
     pass
 
 
 def parse_verdict(text):
     """Strict parse. Raises ValueError on anything that is not exactly the schema."""
-    obj = json.loads(text.strip())
+    t = text.strip()
+    m = FENCE.match(t)  # one object, optionally inside a single code fence; nothing else
+    obj = json.loads(m.group(1) if m else t)
     if not isinstance(obj, dict) or set(obj) != {"allow", "risk", "reason"}:
         raise ValueError("wrong keys")
     if not isinstance(obj["allow"], bool) or obj["risk"] not in RISKS or not isinstance(obj["reason"], str):
@@ -97,7 +109,7 @@ class Guard:
         if self._spent() >= self.cap:
             return {**down, "reason": "spend cap reached"}
         data = json.dumps({"change": change, "evidence": evidence}, ensure_ascii=True, default=str)
-        payload = {"model": MODEL, "max_tokens": 200, "system": SYSTEM,
+        payload = {"model": MODEL, "max_tokens": 200, "system": SYSTEM, "output_config": {"format": OUTPUT_FORMAT},
                    "messages": [{"role": "user", "content": "<data>%s</data>" % data}]}
         t0 = time.monotonic()
         try:

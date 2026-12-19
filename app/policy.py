@@ -29,7 +29,7 @@ MAX_TEXT = 1000
 TIER_TABLE = [
     {"tier": 0, "name": "read", "rule": "Searches and lookups. Automatic."},
     {"tier": 1, "name": "auto with rollback",
-     "rule": "Two independent signals agree (both photo views, or a view plus pixels) at confidence 0.8+, "
+     "rule": "Two photo views, or a view plus pixel measurement, agree at confidence 0.8+, "
              "staging regression passes and the guard allows. Published, one-click rollback."},
     {"tier": 2, "name": "person decides",
      "rule": "Signals disagree, confidence is low, the guard is down, or a shopper proposed it. Queued."},

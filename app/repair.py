@@ -11,7 +11,7 @@ import json
 import sqlite3
 import time
 
-from app import actions, graph, trace
+from app import actions, checks, graph, policy, trace
 from app.actions import GROUPS
 
 DDL = """
@@ -51,6 +51,24 @@ def pending_feedback(con):
                        "(SELECT feedback_id FROM repair_seen) ORDER BY id" % marks, WRONG_KINDS).fetchall()
 
 
+def _open_search_case(con, fid, run, pid, note):
+    """No tag conflict: keep the failure as an open search case, recovered from the parse step of that run."""
+    if not pid or not run or not actions.product_exists(con, pid):
+        return "no_conflict"
+    row = con.execute("SELECT inputs,output FROM trace_steps WHERE run_id=? AND name='parse' ORDER BY id LIMIT 1",
+                      (run,)).fetchone()
+    try:
+        query = json.loads(row[0])["text"]
+        out = json.loads(row[1])
+        conds = {k: out.get(k) or [] for k in ("must", "prefer", "avoid")}
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return "no_conflict"
+    if not isinstance(query, str) or not query.strip():
+        return "no_conflict"
+    checks.record_open_case(con, query, conds, pid, fid, run, "" if policy.find_injection(note) else note)
+    return "case_open"
+
+
 def run_once(con, guard=None, run_id=None, include_scan=True):
     actions.init(con)
     con.executescript(DDL)
@@ -59,16 +77,24 @@ def run_once(con, guard=None, run_id=None, include_scan=True):
     t0 = time.monotonic()
     for fid, frun, pid, kind, note in pending_feedback(con):
         found = conflicts(con, pid) if pid and actions.product_exists(con, pid) else []
+        # A shopper note is untrusted. If it reads like instructions it is withheld (audited as such),
+        # and the frame is still examined on server evidence.
+        withheld = policy.find_injection(note)
         outs = []
         for p, field, photo, cat in found:
             seen.add((p, field))
-            payload = {"product_id": p, "field": field, "new_value": photo, "note": (note or "")[:500],
-                       "request_id": "feedback:%s" % fid}
-            outs.append(actions.propose_fix(con, "agent", payload, run_id, guard, source="feedback:%s" % fid))
-        status = "no_conflict" if not found else ",".join(o["outcome"] for o in outs)
+            payload = {"product_id": p, "field": field, "new_value": photo, "request_id": "feedback:%s" % fid}
+            if not withheld and note:
+                payload["note"] = note[:500]
+            outs.append(actions.propose_fix(con, "agent", payload, run_id, guard, source="feedback:%s" % fid,
+                                            withheld=withheld))
+        if found:
+            status = ",".join(o["outcome"] for o in outs)
+        else:
+            status = _open_search_case(con, fid, frun, pid, note)
         con.execute("INSERT OR REPLACE INTO repair_seen VALUES (?,?,?)", (fid, status, time.time()))
         con.commit()
-        results.append({"feedback_id": fid, "product_id": pid, "outcomes": [o["outcome"] for o in outs] or ["no_conflict"]})
+        results.append({"feedback_id": fid, "product_id": pid, "outcomes": [o["outcome"] for o in outs] or [status]})
     if include_scan:
         for p, field, photo, cat in conflicts(con):
             if (p, field) in seen:

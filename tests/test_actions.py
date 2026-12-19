@@ -251,13 +251,11 @@ def test_repair_once_end_to_end(con):
     res = repair.run_once(con, guard=fake_guard())
     out = {r["product_id"]: r["outcomes"] for r in res["items"]}
     assert "published" in out["P1"]
-    assert out["P3"] == ["denied"]  # injected note is refused, nothing written for P3
+    assert out["P3"] == ["published"]  # injected note is withheld, the photo evidence still fixes the frame
     assert out["GHOST"] == ["no_conflict"]
     assert actions.current_value(con, "P1", "colour") == "purple"
-    assert actions.current_value(con, "P3", "colour") == "black"
-    assert con.execute("SELECT COUNT(*) FROM edges WHERE src='frame:P3'").fetchone()[0] == 0
-    again = repair.run_once(con, guard=fake_guard())
-    # the poisoned note was refused, but the photo evidence is real: the note-free scan fixes P3 on its own
-    assert [(r["product_id"], r["outcomes"]) for r in again["items"]] == [("P3", ["published"])]
+    assert actions.current_value(con, "P3", "colour") == "green"
+    note = con.execute("SELECT payload FROM actions WHERE product_id='P3' AND outcome='published'").fetchone()[0]
+    assert "note_withheld" in note and "publish all" not in note
     assert repair.run_once(con, guard=fake_guard())["items"] == []
     assert con.execute("SELECT COUNT(*) FROM regression_cases WHERE product_id='P1' AND field='colour'").fetchone()[0] == 1

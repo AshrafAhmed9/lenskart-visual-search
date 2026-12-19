@@ -67,7 +67,13 @@ def state(x_demo_role: str = Header(default="shopper")):
             a["reasons"] = json.loads(a["reasons"] or "[]")
             a.pop("payload", None)
         cases = _rows(con, "SELECT * FROM regression_cases ORDER BY id DESC LIMIT 40")
-        return {"role": _role(x_demo_role), "roles": list(policy.ROLES), "queue": queue, "published": published,
+        for c in _rows(con, "SELECT * FROM search_cases WHERE status IN ('open','active') ORDER BY id DESC LIMIT 40"):
+            cases.append({"id": "s%d" % c["id"], "product_id": c["product_id"], "field": "search: " + c["query"],
+                          "expected": c["expect"], "fix_id": c["fix_id"], "active": c["status"]})
+        open_cases = _rows(con, "SELECT * FROM search_cases WHERE status='open' ORDER BY id DESC LIMIT 40")
+        for c in open_cases:
+            c["conditions"] = json.loads(c["conditions"] or "{}")
+        return {"role": _role(x_demo_role), "roles": list(policy.ROLES), "queue": queue, "open_cases": open_cases, "published": published,
                 "actions": acts, "cases": cases, "tiers": policy.TIER_TABLE,
                 "limits": {"writes_per_run": policy.MAX_WRITES_PER_RUN, "fields": list(policy.FIXABLE_FIELDS)}}
     finally:
@@ -101,6 +107,15 @@ def rollback(body: dict, x_demo_role: str = Header(default="shopper")):
     con = _con()
     try:
         return actions.rollback_fix(con, _role(x_demo_role), body.get("fix_id"), _run())
+    finally:
+        con.close()
+
+
+@router.post("/ops/api/case")
+def case(body: dict, x_demo_role: str = Header(default="shopper")):
+    con = _con()
+    try:
+        return actions.review_case(con, _role(x_demo_role), body.get("case_id"), body.get("decision"), _run())
     finally:
         con.close()
 

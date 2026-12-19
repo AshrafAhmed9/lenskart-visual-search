@@ -10,7 +10,7 @@ import json
 import sqlite3
 import time
 
-from app import graph, policy, trace
+from app import checks, graph, policy, trace
 from app.guard import Guard
 
 DDL = """
@@ -40,6 +40,7 @@ def init(con):
     con.executescript(DDL)
     trace.init(con)
     graph.init(con)
+    checks.init(con)
 
 
 def canon_hash(d):
@@ -108,7 +109,7 @@ def server_evidence(con, pid, field, new):
 
 
 def evidence_tier(ev, new, field):
-    """-> (tier, reasons). Tier 1 only when two independent signals agree and nothing disagrees."""
+    """-> (tier, reasons). Tier 1 only when two signals (photo views or a view plus pixels) agree and nothing disagrees."""
     m = ev["merged"]
     if not m:
         return 2, ["no photo tag evidence on the server for this field"]
@@ -124,15 +125,23 @@ def evidence_tier(ev, new, field):
     if ev["disagree"]:
         return 2, ["a photo view disagrees with the proposed value"]
     if ev["agree"] < 2:
-        return 2, ["only %d independent signal agrees, two needed" % ev["agree"]]
+        return 2, ["only %d signal agrees, two needed" % ev["agree"]]
     if m["needs_review"] or (m["confidence"] or 0) < MIN_CONF:
         return 2, ["merged confidence %.2f is under %.2f or flagged for review" % (m["confidence"] or 0, MIN_CONF)]
-    return 1, ["%d independent signals agree, merged confidence %.2f" % (ev["agree"], m["confidence"])]
+    return 1, ["%d signals (photo views or pixels) agree, merged confidence %.2f" % (ev["agree"], m["confidence"])]
 
 
 # ------------------------------------------------------------------- helpers
 def _has(con, name):
     return con.execute("SELECT 1 FROM sqlite_master WHERE name=?", (name,)).fetchone() is not None
+
+
+def db_file(con):
+    """Path of the main database file, or None for an in-memory one."""
+    for _, name, path in con.execute("PRAGMA database_list"):
+        if name == "main":
+            return path or None
+    return None
 
 
 def product_exists(con, pid):
@@ -186,7 +195,7 @@ def audit(con, run_id, role, action, payload, result, outcome, fix_id=None, t0=N
 
 
 # ---------------------------------------------------------------- regression
-HOOKS = []  # callables(con) -> {case_name: bool}; the search side can register query checks here
+HOOKS = [checks.search_checks]  # callables(con) -> {check_name: bool}, run on live and staging copies
 
 
 def run_checks(con):
@@ -228,6 +237,10 @@ def _publish(con, fix, source):
     con.execute("INSERT INTO regression_cases (ts,product_id,field,expected,fix_id,source) VALUES (?,?,?,?,?,?)",
                 (time.time(), fix["product_id"], fix["field"], fix["new_value"], fix["id"], source))
     con.commit()
+    try:
+        checks.activate_passing(con, fix["product_id"], fix["id"])
+    except Exception:
+        pass  # opening a case up must never undo a publish
 
 
 def _fix(con, fid):
@@ -240,20 +253,21 @@ def _fix(con, fid):
 
 
 # ------------------------------------------------------------------- propose
-def propose_fix(con, role, payload, run_id, guard=None, source="manual"):
+def propose_fix(con, role, payload, run_id, guard=None, source="manual", withheld=None):
     """Full pipeline for one proposed correction. Returns a dict with decision, tier, outcome, reasons."""
     init(con)
     t0 = time.monotonic()
-    guard = guard or Guard(run_id=run_id)
+    guard = guard or Guard(db_path=db_file(con), run_id=run_id)
     p = payload if isinstance(payload, dict) else {}
+    ap = {**p, "note_withheld": withheld} if withheld and isinstance(payload, dict) else payload
     ctx = {"writes": writes_in_run(con, run_id)}
     d = policy.decide(role, "propose_fix", p, ctx)
     if d["decision"] == "deny":
-        return audit(con, run_id, role, "propose_fix", payload, d, "denied", t0=t0)
+        return audit(con, run_id, role, "propose_fix", ap, d, "denied", t0=t0)
     pid, field = p["product_id"], p["field"]
     if not product_exists(con, pid):
         d = {"decision": "deny", "tier": 3, "reasons": ["product_id is not in the index"]}
-        return audit(con, run_id, role, "propose_fix", payload, d, "denied", t0=t0)
+        return audit(con, run_id, role, "propose_fix", ap, d, "denied", t0=t0)
     new, _ = policy.normalise_value(field, p["new_value"])
     prior = con.execute("SELECT id,status FROM fixes WHERE product_id=? AND field=? AND new_value=? "
                         "ORDER BY id DESC LIMIT 1", (pid, field, str(new))).fetchone()
@@ -262,15 +276,17 @@ def propose_fix(con, role, payload, run_id, guard=None, source="manual"):
         if prior[1] in ("published", "queued", "rejected", "blocked", "rolled_back") or str(cur) == str(new):
             r = {"decision": d["decision"], "tier": d["tier"], "reasons": ["repeat of fix %d (%s), no new effect" % prior],
                  "replay": True}
-            return audit(con, run_id, role, "propose_fix", payload, r, "replay", prior[0], t0=t0)
+            return audit(con, run_id, role, "propose_fix", ap, r, "replay", prior[0], t0=t0)
     old = current_value(con, pid, field)
     if str(old) == str(new):
         r = {"decision": "allow", "tier": 0, "reasons": ["value already correct, nothing to write"]}
-        return audit(con, run_id, role, "propose_fix", payload, r, "noop", t0=t0)
+        return audit(con, run_id, role, "propose_fix", ap, r, "noop", t0=t0)
 
     ev = server_evidence(con, pid, field, new)
     tier, reasons = evidence_tier(ev, new, field)
     reasons = list(d["reasons"]) + reasons
+    if withheld:
+        reasons.append("shopper note withheld from the guard: %s" % withheld)
     guard_res = {"ran": False}
     if d["decision"] == "queue":
         tier, reasons = 2, reasons + ["proposed by shopper role"]
@@ -298,12 +314,12 @@ def propose_fix(con, role, payload, run_id, guard=None, source="manual"):
     fid = cur.lastrowid
     con.commit()
     if tier == 3:
-        return audit(con, run_id, role, "propose_fix", payload,
+        return audit(con, run_id, role, "propose_fix", ap,
                      {"decision": "deny", "tier": 3, "reasons": reasons}, "denied", fid, t0)
     if tier == 2:
-        return audit(con, run_id, role, "propose_fix", payload,
+        return audit(con, run_id, role, "propose_fix", ap,
                      {"decision": "queue", "tier": 2, "reasons": reasons}, "queued", fid, t0)
-    return _stage_publish(con, role, payload, run_id, fid, reasons, source, t0, auto=True)
+    return _stage_publish(con, role, ap, run_id, fid, reasons, source, t0, auto=True)
 
 
 def _stage_publish(con, role, payload, run_id, fid, reasons, source, t0, auto):
@@ -399,3 +415,22 @@ def attempt(con, role, action, payload, run_id):
     if d["decision"] == "allow":  # publish/rollback must go through approve/rollback with a fix id
         d = {"decision": "deny", "tier": 3, "reasons": ["use the approve or rollback buttons with a fix id"]}
     return audit(con, run_id, role, action, payload, d, "denied", None, t0)
+
+
+def review_case(con, role, case_id, decision, run_id):
+    """Catalogue role confirms (case becomes active, blocks later regressions) or dismisses an open search case."""
+    init(con)
+    t0 = time.monotonic()
+    payload = {"fix_id": case_id}
+    d = policy.decide(role, "rollback_fix", payload, {})
+    ok = d["decision"] == "allow" and decision in ("confirm", "dismiss") and \
+        con.execute("SELECT 1 FROM search_cases WHERE id=? AND status='open'", (case_id,)).fetchone() is not None \
+        if isinstance(case_id, int) else False
+    if not ok:
+        if d["decision"] != "deny":
+            d = {"decision": "deny", "tier": 3, "reasons": ["no such open case or bad decision"]}
+        return audit(con, run_id, role, "review_case", payload, d, "denied", None, t0)
+    checks.set_status(con, case_id, "active" if decision == "confirm" else "dismissed")
+    return audit(con, run_id, role, "review_case", payload,
+                 {"decision": "allow", "tier": 2, "reasons": ["case %s by catalogue role" % decision]},
+                 "case_active" if decision == "confirm" else "case_dismissed", None, t0)

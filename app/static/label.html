@@ -1,0 +1,63 @@
+<!doctype html>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Label frames</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:15px system-ui,sans-serif;background:#111;color:#eee}
+header{display:flex;gap:16px;align-items:center;padding:8px 14px;background:#1b1b1b}
+header b{font-size:16px}#bar{flex:1;height:6px;background:#333;border-radius:3px}#bar i{display:block;height:100%;background:#4c8;border-radius:3px}
+.imgs{display:flex;gap:6px;padding:6px;background:#fff}.imgs img{width:50%;min-width:0;height:auto;object-fit:contain}
+.f{padding:6px 14px;border-bottom:1px solid #2a2a2a;opacity:.45}.f.cur{opacity:1;background:#1f2a24}
+.f h4{margin:0 0 4px;font-weight:600;font-size:13px;color:#9ab}
+.o{display:inline-block;margin:2px;padding:4px 9px;border:1px solid #444;border-radius:5px;cursor:pointer}
+.o kbd{color:#fc6;margin-right:5px;font-weight:700}.o.on{background:#4c8;color:#000;border-color:#4c8}.o.on kbd{color:#000}
+footer{padding:8px 14px;color:#888;font-size:12px}
+</style>
+<header><b id="cnt">0/60</b><div id="bar"><i></i></div><span id="split"></span></header>
+<div class="imgs"><img id="a"><img id="b"></div>
+<div id="form"></div>
+<footer>Pick with the keys shown, it moves on by itself and saves after the last field. Backspace: back one field. Left arrow: previous photo. Right arrow: next photo. Skip fields with Enter.</footer>
+<script>
+const KEYS={transparency:"1234",colour:{k:"black",n:"brown",b:"blue",r:"red",p:"pink",v:"purple",g:"green",y:"grey",s:"silver",d:"gold",u:"gunmetal",w:"white",o:"orange",l:"yellow",t:"tortoise",c:"clear",m:"multi"},pastel:{y:"yes",n:"no",u:"unsure"},shape:"123456789",shape2:"0123456789"};
+const FIELDS=["transparency","colour","pastel","shape","shape2"];
+let O,items=[],idx=0,step=0,cur={};
+const $=s=>document.querySelector(s);
+function keyMap(f){ // key -> value
+  const m={};
+  if(f==="transparency")O.transparency.forEach((v,i)=>m[i+1]=v);
+  else if(f==="colour")Object.assign(m,KEYS.colour);
+  else if(f==="pastel")Object.assign(m,KEYS.pastel);
+  else if(f==="shape")O.shape.forEach((v,i)=>m[i+1]=v);
+  else {m[0]=null;O.shape.forEach((v,i)=>m[i+1]=v);}
+  return m;}
+function render(){
+  const it=items[idx];$("#a").src=`/img/${it.product_id}/front`;$("#b").src=`/img/${it.product_id}/side`;
+  for(const d of [1,2]){const n=items[idx+d];if(n){new Image().src=`/img/${n.product_id}/front`;new Image().src=`/img/${n.product_id}/side`}}
+  const done=items.filter(i=>i.label).length;
+  $("#cnt").textContent=`${idx+1}/${items.length}  (${done} labelled)`;$("#split").textContent=it.split;
+  $("#bar i").style.width=(100*done/items.length)+"%";
+  $("#form").innerHTML=FIELDS.map((f,fi)=>{
+    const m=keyMap(f);const title={shape2:"second shape (optional, 0 = none)"}[f]||f;
+    const opts=Object.entries(m).map(([k,v])=>`<span class="o ${cur[f]===v&&(v!==null||f==="shape2"&&cur.shape2===null&&cur._set2)?"on":""}" onclick="pick(${fi},'${k}')"><kbd>${k}</kbd>${v===null?"none":v}</span>`).join("");
+    return `<div class="f ${fi===step?"cur":""}"><h4>${title}</h4>${opts}</div>`}).join("");
+}
+function load(i){idx=Math.max(0,Math.min(items.length-1,i));const l=items[idx].label;
+  cur=l?{transparency:l.transparency,colour:l.colour,pastel:l.pastel,shape:l.shape,shape2:l.shape2,_set2:true}:{};step=0;render();}
+function pick(fi,k){step=fi;const f=FIELDS[fi],m=keyMap(f);if(!(k in m))return;
+  cur[f]=m[k];if(f==="shape2")cur._set2=true;
+  if(fi<FIELDS.length-1){step=fi+1;render()}else submit();}
+async function submit(){
+  const need=["transparency","colour","pastel","shape"];if(need.some(f=>!cur[f])){step=need.findIndex(f=>!cur[f]);render();return}
+  const body={product_id:items[idx].product_id,transparency:cur.transparency,colour:cur.colour,pastel:cur.pastel,shape:cur.shape,shape2:cur.shape2||null};
+  const r=await fetch("/api/label",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});
+  if(!r.ok){alert("save failed: "+r.status);return}
+  items[idx].label=body;load(idx+1);}
+addEventListener("keydown",e=>{
+  if(e.key==="ArrowLeft"){load(idx-1);return}
+  if(e.key==="ArrowRight"){load(idx+1);return}
+  if(e.key==="Backspace"){e.preventDefault();if(step>0){step--;render()}else load(idx-1);return}
+  if(e.key==="Enter"){if(step<FIELDS.length-1){step++;render()}else submit();return}
+  if(e.ctrlKey||e.metaKey||e.altKey)return;
+  const f=FIELDS[step],m=keyMap(f),k=e.key.toLowerCase();if(k in m)pick(step,k);});
+fetch("/api/items").then(r=>r.json()).then(d=>{O=d.options;items=d.items;
+  const first=items.findIndex(i=>!i.label);load(first<0?0:first);});
+</script>

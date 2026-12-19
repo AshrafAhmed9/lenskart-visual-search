@@ -40,7 +40,7 @@ def test_stream_emits_steps_of_a_fake_repair(tmp_path, monkeypatch):
     t0 = time.time() - 1
     c = autopilot.connect(db)
     c.execute("INSERT INTO dead_ends (ts,updated,run_id,query,conditions,key,reason,status) VALUES (?,?,?,?,?,?,?,?)",
-              (t0, t0, "s1", "red frames", json.dumps({"must": [], "prefer": [], "avoid": []}), "k", "none", "open"))
+              (t0, time.time(), "s1", "red frames", json.dumps({"must": [], "prefer": [], "avoid": []}), "k", "none", "open"))
     c.commit()
     c.close()
 

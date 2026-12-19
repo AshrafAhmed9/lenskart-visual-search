@@ -39,7 +39,7 @@ h1{font-size:34px;margin:0}
 .step .t{flex:1}.step .meta{color:#8fa0b8;font-size:16px;white-space:nowrap}
 .step.new{border-left-color:#ffcf5c}
 .step small{color:#9fb0c8;font-size:17px;display:block}
-.step img{height:64px;width:96px;object-fit:contain;background:#fff;border-radius:6px}
+.step img{height:48px;width:72px;object-fit:contain;background:#fff;border-radius:6px}
 .thumbs{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}
 .old{color:#ff9a9a;text-decoration:line-through}.new-v{color:#8bf0b6;font-weight:700}
 .big{font-size:26px;font-weight:700}
@@ -96,9 +96,10 @@ function setHead(b){
 function step(b,html,meta_,cls){
   const d=document.createElement("div");d.className="step new "+(cls||"");
   d.innerHTML=`<div class="t">${html}</div><div class="meta">${meta_||""}</div>`;
-  b.steps.appendChild(d);setTimeout(()=>d.classList.remove("new"),2500);
+  b.steps.appendChild(d);setTimeout(()=>d.classList.remove("new"),2500);scrollTo_(b);
   return d;
 }
+function scrollTo_(b){const l=b.steps.lastElementChild;if(l)l.scrollIntoView({block:'nearest',behavior:'smooth'});}
 function tierBadge(t,status){
   if(t===3||status==="blocked")return `<span class="badge b-blocked">BLOCKED</span>`;
   if(t===2||status==="queued")return `<span class="badge b-person">PERSON DECIDES</span>`;
@@ -127,7 +128,8 @@ function onEvent(ev){
   if(k==="search_step")return onSearchStep(ev);
   if(k==="status"){setStatus(d.status,d.message);return;}
   if(k==="dead_end"){
-    let b=blocks[d.search_run]||block("de"+d.de_id,d.query);
+    const same=Object.values(blocks).filter(x=>!x.de&&x.q&&x.q.trim().toLowerCase()===String(d.query).trim().toLowerCase()).pop();
+    let b=same||blocks[d.search_run]||block("de"+d.de_id,d.query);
     b.dead=true;b.de=d.de_id;runBlock[ev.run_id]=b;b.el.classList.add("active");
     if(b.kept==null){b.kept=0;}
     setHead(b);
@@ -137,8 +139,17 @@ function onEvent(ev){
   const b=runBlock[ev.run_id];
   if(k==="model_call"){
     if(!b)return;
-    const g=d.step==="guard";
-    step(b,g?`Guard model checks the fix<small>${esc(d.model)} · ${esc(d.status)}</small>`:`${thumb(d.ref)} Tagging frame <b>${esc(String(d.ref).slice(-8))}</b> from its photo<small>${esc(d.step)} · ${esc(d.model)} · ${esc(d.status)}</small>`,meta(d.ms,d.cost));
+    if(d.step==="guard")return;
+    if(!b.tag){b.tag={n:0,cost:0,row:step(b,"","")};}
+    b.tag.n++;b.tag.cost+=d.cost||0;
+    const t=b.tag.row;
+    if(!t.querySelector(".thumbs"))t.querySelector(".t").innerHTML=`<span class="tl"></span><div class="thumbs"></div><small class="mdl"></small>`;
+    t.querySelector(".tl").innerHTML=`Tagging frames from their photos: <b>${b.tag.n}</b> photo reads done`;
+    t.querySelector(".thumbs").insertAdjacentHTML("beforeend",`<span class="th" title="${esc(d.step)}">${thumb(d.ref)}</span>`);
+    t.querySelector(".mdl").textContent=d.model+" · last "+ms(d.ms);
+    t.querySelector(".meta").textContent=usd(b.tag.cost);
+    t.classList.add("new");setTimeout(()=>t.classList.remove("new"),1500);
+    scrollTo_(b);
     return;
   }
   if(!b)return;
@@ -160,10 +171,10 @@ function onFix(ev){
   const d=ev.data,b=runBlock[d.run_id]||block("fix"+d.id,"Manual fix");
   let e=document.getElementById("fx"+d.id);
   const g=d.guard||{};
-  const html=`${thumb(d.product_id)} <b>Proposed fix:</b> ${esc(d.field)}: <span class="old">${esc(d.old==null?"(empty)":d.old)}</span> <span class="arrow">&rarr;</span> <span class="new-v">${esc(d.new)}</span>
+  const html=`<div style="display:flex;gap:12px;align-items:flex-start">${thumb(d.product_id)}<div><b>Proposed fix:</b> ${esc(d.field)}: <span class="old">${esc(d.old==null?"(empty)":d.old)}</span> <span class="arrow">&rarr;</span> <span class="new-v">${esc(d.new)}</span>
     <small>Verifier: ${esc(d.verifier||"no signal line")}</small>
     <small>Guard: ${g.ran?(g.allow?"allows":"does not allow")+", risk "+esc(g.risk)+" — "+esc(g.reason):"not needed, evidence decided"}</small>
-    ${tierBadge(d.tier,d.status)} <span class="badge ${d.status==="published"?"b-ok":"b-open"}">${esc(d.status.toUpperCase())}</span>`;
+    ${tierBadge(d.tier,d.status)} <span class="badge ${d.status==="published"?"b-ok":"b-open"}">${esc(d.status.toUpperCase())}</span></div></div>`;
   if(e){e.querySelector(".t").innerHTML=html;return;}
   const row=step(b,html,fixMeta[d.id]?meta(fixMeta[d.id].ms,fixMeta[d.id].cost):"");row.id="fx"+d.id;
 }

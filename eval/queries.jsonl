@@ -1,0 +1,25 @@
+{"id":"q01","category":"colour","split":"dev","text":"red cat eye frames","must":[{"field":"color","values":["red"]},{"field":"shape","values":["cat eye"]}],"avoid":[]}
+{"id":"q02","category":"colour","split":"test","text":"gold metal sunglasses","must":[{"field":"color","values":["gold"]},{"field":"material_group","values":["metal"]},{"field":"kind","values":["sunglasses"]}],"avoid":[]}
+{"id":"q03","category":"colour","split":"test","text":"blue rectangle glasses for men","must":[{"field":"color","values":["blue"]},{"field":"shape","values":["rectangle"]},{"field":"gender","values":["men","unisex"]}],"avoid":[]}
+{"id":"q04","category":"colour","split":"dev","text":"green round eyeglasses","must":[{"field":"color","values":["green"]},{"field":"shape","values":["round"]},{"field":"kind","values":["eyeframe"]}],"avoid":[]}
+{"id":"q05","category":"transparency","split":"dev","text":"clear transparent frames","must":[{"field":"transparency","values":["transparent"]}],"avoid":[]}
+{"id":"q06","category":"transparency","split":"test","text":"see-through crystal glasses, not round","must":[{"field":"transparency","values":["transparent"]}],"avoid":[{"field":"shape","values":["round"]}]}
+{"id":"q07","category":"transparency","split":"test","text":"frosted translucent brown frames","must":[{"field":"transparency","values":["translucent"]},{"field":"color","values":["brown"]}],"avoid":[]}
+{"id":"q08","category":"pastel","split":"dev","text":"pastel pink glasses","must":[{"field":"pastel","values":["yes"]},{"field":"color","values":["pink"]}],"avoid":[]}
+{"id":"q09","category":"pastel","split":"test","text":"soft pastel frames, not black","must":[{"field":"pastel","values":["yes"]}],"avoid":[{"field":"color","values":["black"]}]}
+{"id":"q10","category":"pastel","split":"test","text":"light pastel cat eye","must":[{"field":"pastel","values":["yes"]},{"field":"shape","values":["cat eye"]}],"avoid":[]}
+{"id":"q11","category":"in_between_shape","split":"dev","text":"somewhere between round and square, soft squared round frames","must":[{"field":"shape_blend","values":["round-square"]}],"avoid":[]}
+{"id":"q12","category":"in_between_shape","split":"test","text":"rounded rectangle frames","must":[{"field":"shape_blend","values":["rectangle-oval"]}],"avoid":[]}
+{"id":"q13","category":"in_between_shape","split":"test","text":"cat eye that leans aviator","must":[{"field":"shape_blend","values":["cat eye-aviator"]}],"avoid":[]}
+{"id":"q14","category":"size","split":"dev","text":"small frames for a narrow face","must":[{"field":"size_group","values":["small"]}],"avoid":[]}
+{"id":"q15","category":"size","split":"test","text":"wide frames for a big face","must":[{"field":"size_group","values":["large"]}],"avoid":[]}
+{"id":"q16","category":"size","split":"test","text":"medium size rectangle frames","must":[{"field":"size_group","values":["medium"]},{"field":"shape","values":["rectangle"]}],"avoid":[]}
+{"id":"q17","category":"negation","split":"dev","text":"not black, thin metal, small face","note":"thin is approximated by metal material, the catalogue has no thickness field","must":[{"field":"material_group","values":["metal"]},{"field":"size_group","values":["small"]}],"avoid":[{"field":"color","values":["black"]}]}
+{"id":"q18","category":"negation","split":"test","text":"no acetate, no round, gold or silver","must":[{"field":"color","values":["gold","silver"]}],"avoid":[{"field":"material_group","values":["acetate"]},{"field":"shape","values":["round"]}]}
+{"id":"q19","category":"negation","split":"dev","text":"sunglasses but not aviator, not black","must":[{"field":"kind","values":["sunglasses"]}],"avoid":[{"field":"shape","values":["aviator"]},{"field":"color","values":["black"]}]}
+{"id":"q20","category":"hinglish","split":"test","text":"kala nahi, patla metal ka frame, chhota face","note":"same request as q17","must":[{"field":"material_group","values":["metal"]},{"field":"size_group","values":["small"]}],"avoid":[{"field":"color","values":["black"]}]}
+{"id":"q21","category":"hinglish","split":"dev","text":"neela rectangle chashma","must":[{"field":"color","values":["blue"]},{"field":"shape","values":["rectangle"]}],"avoid":[]}
+{"id":"q22","category":"hinglish","split":"test","text":"gulabi cat eye chashma women ke liye","must":[{"field":"color","values":["pink"]},{"field":"shape","values":["cat eye"]},{"field":"gender","values":["women","unisex"]}],"avoid":[]}
+{"id":"q23","category":"typo","split":"dev","text":"blak rectngle glases","must":[{"field":"color","values":["black"]},{"field":"shape","values":["rectangle"]}],"avoid":[]}
+{"id":"q24","category":"typo","split":"test","text":"gunmetall round eyegalsses","must":[{"field":"color","values":["gunmetal"]},{"field":"shape","values":["round"]},{"field":"kind","values":["eyeframe"]}],"avoid":[]}
+{"id":"q25","category":"impossible","split":"test","text":"titanium aviator glasses under 300 rupees","must":[{"field":"material","values":["titanium"]},{"field":"shape","values":["aviator"]},{"field":"price_max","values":[300]}],"avoid":[]}

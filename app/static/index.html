@@ -1,6 +1,7 @@
 <!doctype html>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Find frames</title>
+<link rel="icon" href="data:,">
 <style>
 *{box-sizing:border-box}
 body{margin:0;font:16px/1.45 system-ui,sans-serif;background:#faf9f7;color:#1d1d1f}
@@ -13,10 +14,18 @@ button.ghost{background:#fff;color:#1d3557;border:1px solid #1d3557;padding:6px 
 details.opts{margin:10px 0}summary{cursor:pointer;color:#1d3557}
 .row{display:flex;flex-wrap:wrap;gap:10px;margin-top:8px}label{font-size:14px;display:flex;flex-direction:column;gap:3px}
 select,input.n{padding:8px;font-size:15px;border:1px solid #bbb;border-radius:6px;width:110px}
-.photo{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:10px 0}.up{font-size:14px;color:#1d3557}
-.up input{display:block;margin-top:4px;max-width:260px}#prev{height:56px;border:1px solid #ddd;border-radius:6px;background:#fff}
+.photo{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:10px 0}#prev{height:56px;border:1px solid #ddd;border-radius:6px;background:#fff}
+.up{display:inline-block;padding:8px 12px;border:1px dashed #1d3557;border-radius:8px;cursor:pointer;background:#fff}
+.up input{position:absolute;width:1px;height:1px;opacity:0}.up:focus-within{outline:2px solid #1d3557}
 #note{margin:14px 0;padding:10px 12px;border-radius:8px;background:#fff3cd;display:none}
-#meta{color:#555;font-size:14px;margin:8px 0}
+#note.q{background:#e6eef9;border-left:4px solid #1d3557}
+#sum{margin:14px 0;padding:12px;background:#fff;border:1px solid #e3e0da;border-radius:10px;display:none;font-size:15px}
+#sum .l{margin:4px 0}#sum b{display:inline-block;min-width:110px;color:#555;font-weight:600}
+.chip{display:inline-block;padding:2px 9px;margin:2px 4px 2px 0;border-radius:12px;background:#e3f1e7;color:#14502a;font-size:14px}
+.chip.no{background:#f9e3e3;color:#7a1d1d}.chip.soft{background:#fff;border:1px dashed #888;color:#444}
+.l.nc{color:#8a4b00}
+#meta{color:#666;font-size:13px;margin:8px 0}
+.noimg{width:100%;aspect-ratio:3/2;display:flex;align-items:center;justify-content:center;background:#f3f1ed;color:#777;font-size:13px}
 #grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
 .card{background:#fff;border:1px solid #e3e0da;border-radius:10px;overflow:hidden;display:flex;flex-direction:column}
 .card img{width:100%;aspect-ratio:3/2;object-fit:contain;background:#fff}
@@ -31,7 +40,7 @@ a.t{color:#1d3557;cursor:pointer;text-decoration:underline}
 <h1>Describe the glasses you want</h1>
 <p class="sub">Say it in your own words. You can include what you do not want, for example &ldquo;not black&rdquo;.</p>
 <form id="f"><input type="text" id="q" placeholder="thin metal frames, not black, for a small face (or: like this, but clear)" autofocus aria-label="Describe the frames"><button>Search</button></form>
-<div class="photo"><label class="up">Or search with a photo of glasses<input type="file" id="pic" accept="image/jpeg,image/png,image/webp"></label>
+<div class="photo"><label class="up">Or search with a photo of glasses (tap to choose)<input type="file" id="pic" accept="image/jpeg,image/png,image/webp"></label>
 <img id="prev" alt="" hidden><button type="button" class="ghost" id="clr" hidden>Remove photo</button></div>
 <div class="ex" id="ex"></div>
 <details class="opts"><summary>Add your face shape, frame size or prescription (optional)</summary>
@@ -42,7 +51,7 @@ a.t{color:#1d3557;cursor:pointer;text-decoration:underline}
 <label>Cylinder<input class="n" id="cyl" inputmode="decimal" placeholder="-1.0"></label>
 <label>Axis (1-180)<input class="n" id="axis" inputmode="numeric" placeholder="90"></label>
 </div></details>
-<div id="note"></div><div id="meta"></div><div id="grid"></div><pre id="trace"></pre>
+<div id="note"></div><div id="sum"></div><div id="meta"></div><div id="grid"></div><pre id="trace"></pre>
 </main>
 <script>
 const $=id=>document.getElementById(id);
@@ -57,9 +66,26 @@ $("f").onsubmit=e=>{e.preventDefault();go()};
 const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 function rx(){const s=$("sph").value.trim(),c=$("cyl").value.trim(),a=$("axis").value.trim();
  if(!s&&!c&&!a)return null;const d={};if(s)d.sph=parseFloat(s);if(c)d.cyl=parseFloat(c);if(a)d.axis=parseFloat(a);return {right:d,left:{...d}}}
+const LBL={price_max:v=>"under Rs "+Math.round(v[0]),price_min:v=>"over Rs "+Math.round(v[0]),size:v=>v.join(" or ")+" size",
+ gender:v=>"for "+v.join(" or "),rim:v=>v.join(" or ")+" rim",pastel:v=>v[0]=="yes"?"pastel":"not pastel",transparency:v=>v.join(" or "),
+ thickness:v=>v.join(" or ")+" frame",kind:v=>v.map(x=>x=="eyeframe"?"eyeglasses":x).join(" or "),shape_blend:v=>"between "+v.join(" and ")};
+const lab=c=>(LBL[c.field]?LBL[c.field](c.values):c.values.join(" or ")).replace(/_/g," ");
+const chip=(c,cls)=>`<span class="chip ${cls||""}">${cls=="no"?"not ":""}${esc(lab(c))}</span>`;
+function summary(r){
+ const p=r.parsed,must=p.must||[],avoid=p.avoid||[],pref=p.prefer||[];
+ if(!r.results.length||(!must.length&&!avoid.length&&!pref.length&&!r.face_shape)){$("sum").style.display="none";return}
+ let h=`<div class="l"><b>You asked for</b>${must.map(c=>chip(c)).join("")}${avoid.map(c=>chip(c,"no")).join("")}${pref.map(c=>chip(c,"soft")).join("")}${r.face_shape?`<span class="chip soft">${esc(r.face_shape)} face</span>`:""}</div>`;
+ if(r.results.length&&!r.no_match)h+=`<div class="l"><b>What matched</b>${r.results.length} frames. Each one passed a second check against every must-have above.</div>`;
+ const fields0=[...new Set(r.results.flatMap(c=>c.warnings.map(w=>(w.match(/^(\w+(?: \w+)?): not confirmed from photo/)||[])[1]).filter(Boolean)))];
+ const un=(r.unavailable||[]);const fields=fields0.filter(f=>!un.includes(f));
+ if(fields.length||un.length){h+=`<div class="l nc"><b>Not confirmed</b>`+
+  (fields.length?`${esc(fields.join(", "))}: taken from the catalogue text, not checked on the photo. `:"")+
+  (un.length?`${esc(un.join(", "))}: cannot be checked yet, so it only changes the order.`:"")+`</div>`}
+ $("sum").innerHTML=h;$("sum").style.display="block";
+}
 async function go(){
  const text=$("q").value.trim();const file=$("pic").files[0];if(!text&&!file)return;
- $("note").style.display="none";$("meta").textContent="Searching...";$("grid").innerHTML="";$("trace").style.display="none";
+ $("note").style.display="none";$("note").className="";$("sum").style.display="none";$("meta").textContent="Searching...";$("grid").innerHTML="";$("trace").style.display="none";$("ex").style.display="none";
  const body={text,shopper_id:sid,face_shape:$("face").value||null,size:$("size").value||null,rx:rx()};
  let r;try{let res;
   if(file){const fd=new FormData();fd.append("file",file);fd.append("text",text);fd.append("shopper_id",sid);
@@ -70,25 +96,28 @@ async function go(){
    $("meta").textContent="";$("note").textContent=m;$("note").style.display="block";return}r=await res.json()}
  catch(e){$("meta").textContent="Could not reach the server.";return}
  run=r.run_id;
- if(r.message){$("note").textContent=r.message;$("note").style.display="block"}
- const p=r.parsed,parts=[];
- const f=c=>c.field.replace("_max"," under")+" "+c.values.join(" or ");
- if(p.must.length)parts.push("must have: "+p.must.map(f).join("; "));
- if(p.avoid.length)parts.push("without: "+p.avoid.map(f).join("; "));
- if(r.degraded)parts.push("basic reading mode");
- $("meta").innerHTML=`${r.results.length} frames in ${r.timing_ms} ms. I read it as: ${esc(parts.join(" | ")||"anything")}. <a class="t" onclick="showTrace()">How was this found?</a>`;
+ if(r.clarify){$("note").className="q";$("note").innerHTML="<b>One question first.</b> "+esc(r.clarify)+"<br><small>Change your request or the numbers above, then search again.</small>";$("note").style.display="block";$("meta").textContent="";return}
+ summary(r);
+ if(r.no_match&&!r.results.length){const all=[...(r.parsed.must||[]).map(c=>chip(c)),...(r.parsed.avoid||[]).map(c=>chip(c,"no"))].join("");
+  $("note").innerHTML="<b>No frames match all of that.</b> "+all+"<br><small>Try removing one of these and search again.</small>";$("note").style.display="block"}
+ else if(r.message&&!(r.unavailable&&r.unavailable.length&&r.results.length&&/^Can't check/.test(r.message))){$("note").textContent=r.message;$("note").style.display="block"}
+ $("meta").innerHTML=`${r.results.length} frames &middot; ${r.timing_ms} ms &middot; <a class="t" onclick="showTrace()">How was this found?</a>`;
  $("grid").innerHTML=r.results.map(card).join("");
 }
-function card(c){return `<div class="card" data-id="${esc(c.product_id)}"><img src="${esc(c.photo)}" alt="${esc(c.name)}" loading="lazy" onerror="if(this.dataset.t)return;this.dataset.t=1;this.src='${esc(c.photo_fallback)}'">
+function img(c){return c.photo?`<img src="${esc(c.photo)}" alt="${esc(c.name)}" loading="lazy" onerror="if(!this.dataset.t&&'${esc(c.photo_fallback||"")}'){this.dataset.t=1;this.src='${esc(c.photo_fallback||"")}'}else{this.outerHTML='<div class=noimg>No photo available</div>'}">`:`<div class="noimg">No photo available</div>`}
+function card(c){
+ const nc=[],other=[];c.warnings.forEach(w=>{const m=w.match(/^(\w+(?: \w+)?): not confirmed from photo/);m?nc.push(m[1]):other.push(w)});
+ const why=c.why.filter(w=>!/^Not confirmed/i.test(w));
+ return `<div class="card" data-id="${esc(c.product_id)}">${img(c)}
 <div class="b"><h3>${esc(c.name)}</h3><div class="price">Rs ${Math.round(c.price||0)}</div><div style="font-size:13px;color:#555">${esc(c.brand)} &middot; ${esc((c.shape||"").replace("_"," "))} &middot; ${esc(c.colour||"")}</div>
-<ul class="why">${c.why.map(w=>`<li>${esc(w)}</li>`).join("")}</ul>
-${c.warnings.map(w=>`<div class="warn">&#9888; ${esc(w)}</div>`).join("")}
-<div class="act"><button class="ghost" onclick="fb(this,'like')">Like</button><button class="ghost" onclick="fb(this,'reject')">Not for me</button><button class="ghost" onclick="fb(this,'wrong')">Wrong result</button></div></div></div>`}
+<ul class="why">${why.map(w=>`<li>${esc(w)}</li>`).join("")}</ul>
+${nc.length?`<div class="warn">&#9888; Not confirmed from photo: ${esc(nc.join(", "))}</div>`:""}${other.map(w=>`<div class="warn">&#9888; ${esc(w)}</div>`).join("")}
+<div class="act"><button class="ghost" onclick="fb(this,'like')">Like</button><button class="ghost" onclick="fb(this,'reject')">Not for me</button><button class="ghost" onclick="fb(this,'wrong')">Report wrong</button></div></div></div>`}
 async function fb(b,kind){
  const id=b.closest(".card").dataset.id;let note="";
  if(kind=="wrong")note=prompt("What is wrong with this result?")||"";
  await fetch("/api/feedback",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({run_id:run,product_id:id,kind,note,shopper_id:sid})});
- b.classList.add("on");b.textContent=kind=="like"?"Liked":kind=="reject"?"Noted, search again":"Reported";
+ b.classList.add("on");b.textContent=kind=="like"?"Liked":kind=="reject"?"Noted, search again":"Reported, thanks";
 }
 async function showTrace(){
  const r=await fetch("/api/trace/"+run);if(!r.ok)return;const t=await r.json();

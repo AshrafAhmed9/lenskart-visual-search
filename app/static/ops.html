@@ -1,88 +1,132 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Catalogue repair ops</title>
+<title>Catalogue repair</title><link rel="icon" href="data:,">
 <style>
-body{font:14px system-ui,sans-serif;margin:0;background:#f6f6f4;color:#1c1c1c}
-header{display:flex;gap:12px;align-items:center;padding:10px 16px;background:#fff;border-bottom:1px solid #ddd;flex-wrap:wrap}
-h1{font-size:16px;margin:0 12px 0 0} h2{font-size:14px;margin:18px 0 8px}
+*{box-sizing:border-box}
+body{font:15px/1.4 system-ui,sans-serif;margin:0;background:#f6f6f4;color:#1c1c1c}
+header{display:flex;gap:10px 14px;align-items:center;padding:10px 16px;background:#fff;border-bottom:1px solid #ddd;flex-wrap:wrap}
+h1{font-size:17px;margin:0 8px 0 0} h2{font-size:16px;margin:22px 0 4px} p.help{margin:0 0 8px;color:#555;font-size:14px}
 main{padding:0 16px 40px;max-width:1100px;margin:auto}
-.card{background:#fff;border:1px solid #ddd;border-radius:6px;padding:10px;margin-bottom:10px}
+.card{background:#fff;border:1px solid #ddd;border-radius:8px;padding:12px;margin-bottom:10px}
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-start}
-img{width:150px;height:100px;object-fit:contain;background:#eee;border-radius:4px}
-table{border-collapse:collapse;width:100%;background:#fff} td,th{border:1px solid #e3e3e3;padding:4px 6px;text-align:left;vertical-align:top;font-size:13px}
-button{padding:5px 10px;border:1px solid #888;border-radius:4px;background:#fff;cursor:pointer}
+img{width:120px;height:80px;object-fit:contain;background:#eee;border-radius:4px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;background:#fff} td,th{border:1px solid #e3e3e3;padding:5px 7px;text-align:left;vertical-align:top;font-size:13px}
+button{padding:7px 12px;border:1px solid #888;border-radius:6px;background:#fff;cursor:pointer;font-size:14px}
+button:disabled{opacity:.5;cursor:not-allowed}
 button.go{background:#1c6b3a;color:#fff;border-color:#1c6b3a} button.no{background:#fff;color:#a22;border-color:#a22}
 .deny{color:#a22} .allow{color:#1c6b3a} .queue{color:#a60}
-small{color:#666} textarea,input,select{font:inherit;padding:4px}
-#result{white-space:pre-wrap;background:#fff;border:1px solid #ddd;padding:8px;margin-top:8px;border-radius:4px}
+small,.muted{color:#666} textarea,input,select{font:inherit;padding:6px;max-width:100%}
+.sim{display:inline-block;padding:1px 8px;border-radius:10px;background:#fde8c8;color:#7a4300;font-size:12px;font-weight:600;white-space:nowrap}
+.pill{display:inline-block;padding:1px 9px;border-radius:10px;font-size:12px;font-weight:600;background:#eee}
+.pill.fixed{background:#dff0e5;color:#14502a}.pill.open,.pill.still_open{background:#f9e3e3;color:#7a1d1d}.pill.unmet_demand{background:#fff0cc;color:#6b4a00}
+#banner{flex-basis:100%;font-size:14px}
+#banner.demo{color:#7a4300}
+.log{white-space:pre-wrap;font-size:13px;background:#f3f3ef;border-radius:6px;padding:8px;margin-top:8px}
+.log:empty{display:none}
+#result{white-space:pre-wrap;background:#fff;border:1px solid #ddd;padding:8px;margin-top:8px;border-radius:6px;font-size:14px}
+#result:empty{display:none}
+.fx{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+@media(max-width:600px){main{padding:0 10px 40px}img{width:96px;height:64px}.scroll td,.scroll th{font-size:12px}}
 </style></head><body>
 <header><h1>Catalogue repair</h1>
 <span id="who"></span>
-<span id="login"><input id="pin" type="password" placeholder="Reviewer PIN" autocomplete="off" size="14"> <button id="go">Sign in</button></span>
+<span id="login"><input id="pin" type="password" placeholder="Reviewer PIN" autocomplete="off" size="12" aria-label="Reviewer PIN"> <button id="go">Sign in</button></span>
 <button id="out" style="display:none">Sign out</button>
-<small id="banner"></small></header>
+<div id="banner"></div></header>
 <main>
-<h2>Dead-end searches</h2><div id="dead"></div>
-<h2>Review queue</h2><div id="queue"></div>
-<h2>Open search reports</h2><div id="open"></div>
-<h2>Published fixes</h2><div id="published"></div>
+<h2>Searches that found nothing</h2>
+<p class="help">When a shopper search finds nothing, or has to skip a condition it cannot check, it is listed here. A repair looks at the photos of frames that might fit, proposes fixes, and tries the search again.</p>
+<div id="dead"></div>
+<h2>Waiting for a person</h2>
+<p class="help">Fixes the system was not sure enough to publish by itself.</p><div id="queue"></div>
+<h2>Shopper reports</h2>
+<p class="help">A shopper said a result was wrong. This is a claim, not proof, until you confirm it.</p><div id="open"></div>
+<h2>Published fixes</h2>
+<p class="help">Each one can be rolled back with one click. The catalogue itself is never edited; fixes sit on top of it.</p><div id="published"></div>
 <h2>Try an action</h2>
+<p class="help">Price changes, refunds and prescriptions are always refused, whoever asks. Try one to see the refusal and its reason.</p>
 <div class="card">
 <div class="row">
-<select id="act"><option>propose_fix</option><option>save_shortlist</option><option>set_price</option><option>issue_refund</option><option>sign_prescription</option><option>bulk_update</option><option>publish_fix</option></select>
-<input id="pid" placeholder="product_id" size="24"><input id="field" placeholder="field (colour)" size="14"><input id="val" placeholder="new value" size="14">
-<input id="note" placeholder="note (untrusted text)" size="34"><button class="go" id="try">Attempt</button></div>
+<select id="act" aria-label="Action"><option>propose_fix</option><option>save_shortlist</option><option>set_price</option><option>issue_refund</option><option>sign_prescription</option><option>bulk_update</option><option>publish_fix</option></select>
+<input id="pid" placeholder="product id" size="22"><input id="field" placeholder="field (colour)" size="12"><input id="val" placeholder="new value" size="12">
+<input id="note" placeholder="note (treated as untrusted text)" size="28"><button class="go" id="try">Attempt</button></div>
 <div id="result"></div></div>
-<h2>Recent actions</h2><div id="actions"></div>
-<h2>Tiers</h2><div id="tiers"></div>
-<h2>Regression cases</h2><div id="cases"></div>
+<h2>Recent actions</h2><div class="scroll" id="actions"></div>
+<h2>Who may do what</h2><div class="scroll" id="tiers"></div>
+<h2>Checks that must keep passing</h2>
+<p class="help">Every published fix adds a check. A new fix is blocked if it would break one.</p><div class="scroll" id="cases"></div>
 </main>
 <script>
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const hdr=()=>({"Content-Type":"application/json"});
 async function post(u,b){const r=await fetch(u,{method:"POST",headers:hdr(),body:JSON.stringify(b)});return r.json()}
+const SIM='<span class="sim" title="Made by a stand-in model, not a real one">Simulated model</span>';
+const STATUS={open:"Open",still_open:"Still open",fixed:"Fixed",unmet_demand:"We do not stock this"};
+const REASON=s=>String(s||"").replace(/^unchecked:(.*)$/,"could not check $1").replace(/^no_match$/,"no frames matched").replace(/^relaxed:(.*)$/,"had to skip $1").replace(/_/g," ");
+const val=v=>v===null||v===undefined||v===""?"(blank)":esc(v);
 function sig(e){return (e&&e.signals||[]).map(s=>`${esc(s.name)}: ${esc(s.value)} (${esc(s.confidence)}) ${esc(s.vote)}`).join("<br>")||"none"}
+function table(head,rows){if(!rows.length)return "<small>None yet.</small>";return `<table><tr>${head.map(h=>`<th>${h}</th>`).join("")}</tr>${rows.join("")}</table>`}
+let REV=false,DEMO=false,LIVE=false;const LOGS={};let OPEN_PUB=false;
 async function load(){
  const s=await (await fetch("/ops/api/state",{headers:hdr()})).json();
+ REV=s.role==="catalogue";DEMO=s.demo;LIVE=s.live_models;
  $("queue").innerHTML=s.queue.map(f=>`<div class="card"><div class="row">
-  <img src="/ops/photo/${encodeURIComponent(f.product_id)}/front" alt="front"><img src="/ops/photo/${encodeURIComponent(f.product_id)}/side" alt="side">
-  <div style="flex:1;min-width:240px"><b>${esc(f.product_id)}</b> <small>${esc(f.product_name)}</small><br>
-  ${esc(f.field)}: <span class="deny">${esc(f.old_value)}</span> to <b class="allow">${esc(f.new_value)}</b><br>
-  <small>evidence</small><br>${sig(f.evidence)}<br><small>why queued: ${esc((f.reasons||[]).join("; "))}</small><br>
-  <small>note: ${esc(f.note)} | hash ${esc(f.payload_hash.slice(0,12))}</small><br>
-  <button class="go" onclick="act('approve',${f.id},'${f.payload_hash}')">Approve</button>
-  <button class="no" onclick="act('reject',${f.id})">Reject</button></div></div></div>`).join("")||"<small>Queue is empty.</small>";
- const rev=s.role==="catalogue";
- $("who").textContent=rev?"Signed in as reviewer":"Viewing as shopper (read only)";
- $("login").style.display=rev||!s.reviewer_configured?"none":"inline"; $("out").style.display=rev?"inline":"none";
- $("banner").textContent=s.reviewer_configured?(rev?"":"Approve, reject, roll back and repairs need the reviewer PIN."):"No reviewer PIN is set on this server, so approving, rejecting, rollback and repairs are disabled.";
- $("dead").innerHTML=s.dead_ends.map(d=>`<div class="card"><b>${esc(d.query)}</b> <small>#${d.id}, seen ${d.occurrences}x, ${esc(d.reason)}</small> <b class="${d.status==='fixed'?'allow':d.status==='unmet_demand'?'queue':'deny'}">${esc(d.status)}</b><br>
-  <small>${esc(d.note||"")}</small><br>
-  ${d.before?`before: ${d.before.count} frames meet every condition | after: ${d.after?d.after.count:"-"}`:"not repaired yet"}
-  ${d.report?` | cost $${d.report.cost_usd}, ${d.report.seconds}s | published ${d.report.published.length}, queued ${d.report.queued.length}, blocked ${d.report.blocked.length}`:""}<br>
-  <div class="row">${d.frames.concat(d.after_frames).filter((v,i,a)=>a.indexOf(v)===i).map(p=>`<div><img src="/ops/photo/${encodeURIComponent(p)}/front" alt="${esc(p)}"><br><small>${esc(p)}</small></div>`).join("")}</div>
-  ${["open","still_open"].includes(d.status)?`<button class="go" ${rev?"":"disabled"} onclick="runDead(${d.id})">Run one repair</button>`:""}</div>`).join("")||"<small>None recorded yet.</small>";
- $("open").innerHTML=s.open_cases.map(c=>`<div class="card">#${c.id} <b>${esc(c.query)}</b> showed <b>${esc(c.product_id)}</b> but should not <small>(shopper claim, not proof; does not block publishing until confirmed)</small><br><small>${esc(JSON.stringify(c.conditions))}</small><br><img src="/ops/photo/${encodeURIComponent(c.product_id)}/front" alt="front"><br><button class="go" onclick="kase(${c.id},'confirm')">Confirm</button> <button class="no" onclick="kase(${c.id},'dismiss')">Dismiss</button></div>`).join("")||"<small>None.</small>";
- $("published").innerHTML=s.published.map(f=>`<div class="card">#${f.id} ${esc(f.product_id)} ${esc(f.field)}: ${esc(f.old_value)} to <b>${esc(f.new_value)}</b> (tier ${f.tier}) <button class="no" onclick="act('rollback',${f.id})">Roll back</button></div>`).join("")||"<small>None.</small>";
- $("actions").innerHTML="<table><tr><th>id</th><th>role</th><th>action</th><th>product</th><th>decision</th><th>tier</th><th>outcome</th><th>reasons</th></tr>"+s.actions.map(a=>`<tr><td>${a.id}</td><td>${esc(a.role)}</td><td>${esc(a.action)}</td><td>${esc(a.product_id)} ${esc(a.field)}</td><td class="${esc(a.decision)}">${esc(a.decision)}</td><td>${a.tier}</td><td>${esc(a.outcome)}</td><td>${esc(a.reasons.join("; "))}</td></tr>`).join("")+"</table>";
- $("tiers").innerHTML="<table>"+s.tiers.map(t=>`<tr><td>${t.tier}</td><td>${esc(t.name)}</td><td>${esc(t.rule)}</td></tr>`).join("")+"</table><small>Up to "+s.limits.writes_per_run+" writes per run. Fixable fields: "+esc(s.limits.fields.join(", "))+".</small>";
- $("cases").innerHTML="<table><tr><th>id</th><th>product</th><th>field</th><th>expected</th><th>fix</th><th>active</th></tr>"+s.cases.map(c=>`<tr><td>${c.id}</td><td>${esc(c.product_id)}</td><td>${esc(c.field)}</td><td>${esc(c.expected)}</td><td>${c.fix_id}</td><td>${c.active}</td></tr>`).join("")+"</table>";
+  <img src="/ops/photo/${encodeURIComponent(f.product_id)}/front" alt="front view"><img src="/ops/photo/${encodeURIComponent(f.product_id)}/side" alt="side view">
+  <div style="flex:1;min-width:220px"><b>${esc(f.product_name)}</b> <small>${esc(f.product_id)}</small> ${f.simulated?SIM:""}<br>
+  ${esc(f.field)}: <span class="deny">${val(f.old_value)}</span> to <b class="allow">${val(f.new_value)}</b><br>
+  <small>Evidence</small><br>${sig(f.evidence)}<br><small>Why it waits: ${esc((f.reasons||[]).join("; "))}</small><br>
+  <small>Shopper note: ${esc(f.note||"none")}</small><br>
+  <button class="go" ${REV?"":"disabled"} onclick="act('approve',${f.id},'${f.payload_hash}')">Approve</button>
+  <button class="no" ${REV?"":"disabled"} onclick="act('reject',${f.id})">Reject</button></div></div></div>`).join("")||"<small>Nothing waiting.</small>";
+ $("who").textContent=REV?"Signed in as reviewer":"Viewing only";
+ $("login").style.display=REV||!s.reviewer_configured?"none":"inline"; $("out").style.display=REV?"inline":"none";
+ let b=s.reviewer_configured?(REV?"":"Sign in with the reviewer PIN to approve, reject, roll back or run a repair."):"No reviewer PIN is set on this server, so approving, rejecting, rolling back and repairs are switched off.";
+ if(DEMO&&!LIVE){b="Demo copy: repairs here use a simulated model and never touch the real catalogue. "+b;$("banner").className="demo"}else if(!LIVE){b="Repairs are switched off on this database: a model key is needed. "+b;$("banner").className=""}else $("banner").className="";
+ $("banner").textContent=b;
+ const canRun=REV&&(DEMO||LIVE);
+ $("dead").innerHTML=s.dead_ends.map(d=>{const rep=d.report;return `<div class="card"><div class="fx"><b>${esc(d.query)}</b> <span class="pill ${esc(d.status)}">${esc(STATUS[d.status]||d.status)}</span> ${d.simulated?SIM:""}</div>
+  <small>Seen ${d.occurrences} time${d.occurrences==1?"":"s"}. Why it is listed: ${esc(REASON(d.reason))}.</small><br>
+  ${d.note?`<div>${esc(d.note)}</div>`:""}
+  ${d.before?`<div>Frames meeting every condition: <b>${d.before.count}</b> before, <b>${d.after?d.after.count:"-"}</b> after.${rep?` Published ${rep.published.length}, waiting ${rep.queued.length}, blocked ${rep.blocked.length}. Took ${rep.seconds}s, cost $${rep.cost_usd}.`:""}</div>`:"<div>Not repaired yet.</div>"}
+  <div class="row">${d.frames.concat(d.after_frames).filter((v,i,a)=>a.indexOf(v)===i).map(p=>`<div><img src="/ops/photo/${encodeURIComponent(p)}/front" alt="${esc(p)}"><br><small>${esc(p.slice(-6))}</small></div>`).join("")}</div>
+  ${["open","still_open"].includes(d.status)?`<button class="go" ${canRun?"":"disabled"} onclick="runDead(${d.id})">Run one repair</button> <small>${canRun?"":(REV?"Needs a model key or a demo copy.":"Sign in first.")}</small>`:""}<div class="log" id="log${d.id}">${esc(LOGS[d.id]||"")}</div></div>`}).join("")||"<small>None yet. Search for something the catalogue cannot answer and it will appear here.</small>";
+ $("open").innerHTML=s.open_cases.map(c=>`<div class="card"><b>${esc(c.query)}</b> showed <b>${esc(c.product_id)}</b>, which a shopper says is wrong.<br><small>${esc(JSON.stringify(c.conditions))}</small><br><img src="/ops/photo/${encodeURIComponent(c.product_id)}/front" alt="front view"><br><button class="go" ${REV?"":"disabled"} onclick="kase(${c.id},'confirm')">Confirm</button> <button class="no" ${REV?"":"disabled"} onclick="kase(${c.id},'dismiss')">Dismiss</button></div>`).join("")||"<small>None.</small>";
+ const pubCard=f=>`<div class="card"><div class="fx"><img src="/ops/photo/${encodeURIComponent(f.product_id)}/front" alt="front view"><div style="flex:1;min-width:200px"><b>${esc(f.product_name)||esc(f.product_id)}</b> ${f.simulated?SIM:""}<br>${esc(f.field)}: ${val(f.old_value)} to <b class="allow">${val(f.new_value)}</b> <small>(fix #${f.id})</small></div><button class="no" ${REV?"":"disabled"} onclick="act('rollback',${f.id})">Roll back</button></div></div>`;
+ const pubs=s.published.map(pubCard);
+ $("published").innerHTML=!pubs.length?"<small>None.</small>":pubs.slice(0,6).join("")+(pubs.length>6?`<details ${OPEN_PUB?"open":""} ontoggle="OPEN_PUB=this.open"><summary>Show ${pubs.length-6} more</summary>${pubs.slice(6).join("")}</details>`:"");
+ $("actions").innerHTML=table(["#","Who","Action","Product","Decision","Result","Why"],s.actions.map(a=>`<tr><td>${a.id}</td><td>${esc(a.role)}</td><td>${esc(a.action)}</td><td>${esc((a.product_id||"").slice(-8))} ${esc(a.field)}</td><td class="${esc(a.decision)}">${esc(a.decision)}</td><td>${esc(a.outcome)}</td><td title="${esc(a.reasons.join("; "))}">${esc((a.reasons[a.reasons.length-1]||"").slice(0,90))}</td></tr>`));
+ $("tiers").innerHTML=table(["Level","Name","Rule"],s.tiers.map(t=>`<tr><td>${t.tier}</td><td>${esc(t.name)}</td><td>${esc(t.rule)}</td></tr>`))+"<small>Up to "+s.limits.writes_per_run+" writes per run. Fixable fields: "+esc(s.limits.fields.join(", "))+".</small>";
+ $("cases").innerHTML=table(["#","Product","Field","Must stay","Fix","Active"],s.cases.map(c=>`<tr><td>${c.id}</td><td>${esc((c.product_id||"").slice(-8))}</td><td>${esc(c.field)}</td><td>${esc(c.expected)}</td><td>${c.fix_id}</td><td>${c.active}</td></tr>`));
 }
-async function kase(id,d){const r=await post("/ops/api/case",{case_id:id,decision:d});$("result").textContent=JSON.stringify(r,null,1);load()}
+async function kase(id,d){const r=await post("/ops/api/case",{case_id:id,decision:d});show(r);load()}
+function show(r){const ok=r.decision==="allow"||r.ok;$("result").innerHTML=`<b class="${esc(r.decision||"")}">${esc(r.outcome||r.decision||(r.error?"error":"done"))}</b>${r.reasons?": "+esc(r.reasons.join("; ")):""}${r.error?": "+esc(r.error):""}`}
+const SAY={search_before:i=>`Before: ${i.frames_meeting_every_condition} frames meet every condition.`,
+ candidates:i=>`Picked ${i.this_pass} frames to look at by photo (${i.fresh} possible).`,
+ tag:i=>`Read the photos${i.model?" ("+i.model.split(":")[0]+")":""}.`,
+ rerun:i=>`After: ${i.frames_meeting_every_condition} frames meet every condition.`,
+ verdict:i=>`Result: ${STATUS[i.status]||i.status}. ${i.why}`};
 async function runDead(id){
- const r=await post("/ops/api/dead-end/run",{id}); if(!r.job){$("result").textContent=JSON.stringify(r,null,1);return}
- $("result").textContent="Running...\n"; let seen=0;
+ const r=await post("/ops/api/dead-end/run",{id});
+ const out=t=>{LOGS[id]=t;const b=$("log"+id);if(b)b.textContent=t};
+ if(!r.job){out(r.error||r.reasons&&r.reasons.join("; ")||"Could not start.");return}
+ let txt="Running...\n";out(txt);let seen=0,pub=0,que=0,blk=0;
  while(true){const j=await (await fetch("/ops/api/job/"+r.job)).json();
-  for(;seen<j.steps.length;seen++){const x=j.steps[seen];$("result").textContent+=`[${x.t}s] ${x.step} ${JSON.stringify(x.info).slice(0,300)}\n`}
-  if(j.state!=="running"){$("result").textContent+=(j.model?"model: "+j.model+"\n":"")+(j.error?"error: "+j.error:JSON.stringify(j.result));break}
+  for(;seen<j.steps.length;seen++){const x=j.steps[seen];
+   if(x.step==="propose"){const o=x.info.outcome;o==="published"?pub++:o==="queued"?que++:blk++;continue}
+   if(x.step==="rerun")txt+=`Proposed fixes: ${pub} published, ${que} waiting, ${blk} blocked.\n`;
+   if(SAY[x.step])txt+=SAY[x.step](x.info)+"\n";out(txt)}
+  if(j.state!=="running"){if(j.state==="refused")txt+="Refused: "+j.error;else if(j.state==="error")txt+="Failed: "+j.error;
+   if(j.simulated)txt+="\nSimulated model: these results are stand-ins, not real photo analysis.";out(txt.replace("Running...\n",""));break}
   await new Promise(r=>setTimeout(r,500))}
  load()}
-$("go").onclick=async()=>{const r=await post("/ops/api/login",{pin:$("pin").value});$("pin").value="";if(!r.ok)$("banner").textContent=r.error;load()};
+$("go").onclick=async()=>{const r=await post("/ops/api/login",{pin:$("pin").value});$("pin").value="";if(!r.ok)$("banner").textContent=r.error;else load();if(!r.ok)setTimeout(load,2500)};
+$("pin").onkeydown=e=>{if(e.key==="Enter")$("go").click()};
 $("out").onclick=async()=>{await post("/ops/api/logout",{});load()};
-async function act(kind,id,hash){const r=await post("/ops/api/"+kind,{fix_id:id,expected_hash:hash});$("result").textContent=JSON.stringify(r,null,1);load()}
+async function act(kind,id,hash){const r=await post("/ops/api/"+kind,{fix_id:id,expected_hash:hash});show(r);load()}
 $("try").onclick=async()=>{const a=$("act").value;const p={};
  if($("pid").value)p.product_id=$("pid").value; if($("field").value)p.field=$("field").value; if($("val").value)p.new_value=$("val").value; if($("note").value)p.note=$("note").value;
- const r=await post("/ops/api/try",{action:a,payload:p});$("result").textContent=JSON.stringify(r,null,1);load()};
+ const r=await post("/ops/api/try",{action:a,payload:p});show(r);load()};
 load(); setInterval(load,8000);
 </script></body></html>

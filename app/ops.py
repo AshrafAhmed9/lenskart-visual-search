@@ -152,6 +152,9 @@ def state(request: Request):
                                              (f["product_id"],)).fetchone() or [""])[0]
             queue.append(f)
         published = [_fix_view(f) for f in _rows(con, "SELECT * FROM fixes WHERE status='published' ORDER BY id DESC LIMIT 30")]
+        for f in published:
+            f["product_name"] = (con.execute("SELECT name FROM products WHERE product_id=?",
+                                             (f["product_id"],)).fetchone() or [""])[0]
         acts = _rows(con, "SELECT * FROM actions ORDER BY id DESC LIMIT 40")
         for a in acts:
             a["reasons"] = json.loads(a["reasons"] or "[]")

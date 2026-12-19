@@ -100,14 +100,18 @@ def report(name, s):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--system", choices=sorted(SYSTEMS), required=True)
+    ap.add_argument("--system", choices=sorted(SYSTEMS) + ["ours"], required=True)
     ap.add_argument("--db", default=DEFAULT_DB)
     ap.add_argument("--queries", default=str(QUERIES))
     ap.add_argument("--out", default="data/runs")
     a = ap.parse_args()
     products = load_products(a.db)
     queries = load_queries(a.queries)
-    system = SYSTEMS[a.system](products)
+    if a.system == "ours":
+        from eval.ours import OursSearch
+        system = OursSearch(a.db)
+    else:
+        system = SYSTEMS[a.system](products)
     rows = evaluate(system, queries, products)
     s = summarise(rows)
     report(a.system, s)

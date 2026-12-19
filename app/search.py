@@ -208,6 +208,8 @@ class Engine:
 
             t0 = time.perf_counter()
             ranked, t1 = run(must, avoid, prefer)
+            if photo_vec is not None and ranked and ranked[0][1].get("photo_active") == 0.0:
+                base["photo_text_only"] = True  # no frame that fits the words looks like the photo
             log("filter_rank", {"must": must, "avoid": avoid, "prefer": prefer, "size_hard": size},
                 {"candidates": int(ix.candidates(must, avoid).sum()), "pool": len(ranked)}, t0,
                 "ok" if ranked else "no_match")
@@ -315,7 +317,11 @@ class Engine:
             elif f in ("shape", "shape_blend") and c.get("weights"):
                 said.append("shape between " + " and ".join(x.replace("_", " ") for x in c["weights"]))
             else:
-                label = str(vals[0]).replace("_", " ")
+                if f == "colour":
+                    hit = [c for c in fr["colours"] if c in vals]
+                else:
+                    hit = [t.get(f, {}).get("value")] if t.get(f, {}).get("value") in vals else []
+                label = str((hit or vals)[0]).replace("_", " ")  # the value this frame has, not the first one asked
                 src = t.get(f, {}).get("source")
                 said.append(f"{label} {f}" if f in ("size", "rim") else label)
                 if src in ("catalogue", "photo") and f in ("colour", "transparency", "shape", "rim"):
@@ -405,6 +411,9 @@ class Engine:
                    f"{'/'.join(map(str, relaxed['values']))} relaxed.")
         elif no_match:
             msg = "No frames match that, and no single change would fix it."
+        if base.get("photo_text_only"):
+            msg = ("Your photo doesn't look like any frame that fits your words, so these results use your words "
+                   "only. " + (msg or "")).strip()
         if base.get("photo_unmatched"):
             msg = ("That photo doesn't look like glasses we can match, so I ignored it. " + (msg or "")).strip()
         if base.get("unavailable") and not msg:

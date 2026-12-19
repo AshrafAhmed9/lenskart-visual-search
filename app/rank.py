@@ -323,10 +323,12 @@ class Index:
                     mem += sign * wgt * (self.arr[name][idx] == val)
         mem = np.tanh(mem)
 
-        photo = np.zeros(idx.size)
+        photo, photo_ok = np.zeros(idx.size), True
         if photo_vec is not None and getattr(self, "photo_emb", None) is not None:
             sim = self.photo_emb[idx] @ photo_vec
-            photo = np.clip((sim - embed.PHOTO_FLOOR) / (1 - embed.PHOTO_FLOOR), 0, 1)
+            # the floor applies to the frames that survived the filters, not to the whole catalogue
+            photo_ok = not embed.no_confident_match(float(sim.max()))
+            photo = np.clip((sim - embed.PHOTO_FLOOR) / (1 - embed.PHOTO_FLOOR), 0, 1) if photo_ok else photo
         q = set(query_tokens)
         lex = np.array([len(q & self.doc[i]) / len(q) if q else 0.0 for i in idx])
         total = (W["photo"] * photo + W["look"] * look + W["memory"] * mem + W["face"] * face_s + W["size"] * size_s
@@ -334,7 +336,7 @@ class Index:
         order = np.lexsort((np.array(self.ids, dtype=object)[idx], -total))[:k]
         out = []
         for o in order:
-            out.append((int(idx[o]), {"look": float(look[o]), "memory": float(mem[o]), "photo": float(photo[o]),
+            out.append((int(idx[o]), {"look": float(look[o]), "memory": float(mem[o]), "photo": float(photo[o]), "photo_active": float(photo_ok),
                                       "photo_cos": float(sim[o]) if photo_vec is not None and getattr(self, "photo_emb", None) is not None else 0.0, "face": float(face_s[o]),
                                       "size": float(size_s[o]), "rx": float(rx_s[o]), "lex": float(lex[o]),
                                       "pop": float(self.pop[idx[o]]), "total": float(total[o]),

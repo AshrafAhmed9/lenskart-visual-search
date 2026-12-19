@@ -461,3 +461,22 @@ def test_messy_inputs():
         parse.parse(q, use_cache=False)
     assert parse.parse("not not black", use_cache=False)["avoid"] == []
     assert parse.parse("oversized tortoiseshell", use_cache=False)["must"][0]["values"] == ["large"]
+
+
+def test_card_names_the_colour_the_frame_has_not_the_first_one_asked(eng):
+    r = eng.search("black or blue frames", trace_on=False)
+    blue = [c for c in r["results"] if c["colour"] == "blue"]
+    assert blue, "fixture has blue frames"
+    assert all("blue" in " ".join(c["why"]) and "black" not in " ".join(c["why"]) for c in blue)
+
+
+def test_photo_floor_is_judged_on_the_filtered_candidates(eng):
+    ix = eng.index
+    d = 4
+    emb = np.zeros((len(ix), d), np.float32)
+    emb[:, 0] = 1.0
+    ix.photo_emb = emb
+    far, near = np.array([0, 1, 0, 0], np.float32), np.array([1, 0, 0, 0], np.float32)
+    must = [{"field": "colour", "values": ["blue"]}]
+    assert all(c["photo_active"] == 0.0 for _, c in ix.rank(must, [], [], photo_vec=far))  # photo adds nothing
+    assert all(c["photo_active"] == 1.0 and c["photo"] > 0.9 for _, c in ix.rank(must, [], [], photo_vec=near))

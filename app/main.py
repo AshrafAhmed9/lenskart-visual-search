@@ -8,6 +8,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
 
 from app import catalog
+from app import signals as _signals
 from app.sampling import pick_sample
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -179,7 +180,13 @@ def api_search(q: SearchIn, request: Request):
         raise HTTPException(422, "size must be small, medium or large")
     if q.face_shape is not None and q.face_shape.lower() not in ("round", "square", "oval", "heart", "oblong"):
         raise HTTPException(422, "bad face_shape")
-    return engine().search(text, _shopper(q.shopper_id), q.face_shape, q.size, q.rx, signed_in=_signed_in(request))
+    shopper = _shopper(q.shopper_id)
+    result = engine().search(text, shopper, q.face_shape, q.size, q.rx, signed_in=_signed_in(request))
+    try:
+        result["refinement"] = _signals.observe_search(DB, shopper, result)
+    except Exception:  # noqa: BLE001  signals must never make search fail
+        result["refinement"] = None
+    return result
 
 
 @app.post("/api/search/photo")
@@ -226,7 +233,20 @@ def api_feedback(f: FeedbackIn):
     e = engine()
     if f.product_id not in e.index.pos:
         raise HTTPException(404, "unknown product")
-    return e.feedback(f.run_id, f.product_id, f.kind, (f.note or "")[:500], _shopper(f.shopper_id))
+    shopper = _shopper(f.shopper_id)
+    result = e.feedback(f.run_id, f.product_id, f.kind, (f.note or "")[:500], shopper)
+    try:
+        _signals.observe_feedback(DB, shopper, f.run_id, f.product_id, f.kind)
+    except Exception:  # noqa: BLE001  behavior analytics are best effort
+        pass
+    return result
+
+
+@app.get("/control/api/signals")
+def control_signals(request: Request):
+    if not _signed_in(request):
+        raise HTTPException(403, "reviewer sign-in required")
+    return _signals.control_items(DB)
 
 
 @app.get("/api/trace/{run_id}")

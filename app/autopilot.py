@@ -192,8 +192,29 @@ class Autopilot:
             if self.done >= self.max_repairs:
                 set_state("limit", "session limit of %d repairs reached" % self.max_repairs, con, repairs=self.done)
                 return None
-            todo = [r for r in con.execute("SELECT id,query,reason,run_id FROM dead_ends WHERE status='open' "
-                                           "AND updated>=? ORDER BY id", (self.since,)) if r[0] not in self.seen]
+            deadends.init(con)
+            all_rows = list(con.execute("SELECT id,query,reason,run_id,status,updated,attempts FROM dead_ends "
+                                        "WHERE status IN ('open','still_open','fixed','unmet_demand') ORDER BY id"))
+            seen_requests, todo = {}, []
+            for row in all_rows:
+                de_id, query, reason, search_run, status, updated, attempts = row
+                de = deadends._de(con, de_id)
+                key = deadends._request_key(de)
+                if key in seen_requests:
+                    if status in ('open', 'still_open') and updated >= self.since:
+                        con.execute("UPDATE dead_ends SET status='duplicate', note=?, updated=? WHERE id=?",
+                                    ("same request as dead end #%d" % seen_requests[key], time.time(), de_id))
+                        con.commit()
+                    continue
+                seen_requests[key] = de_id
+                if status in ('open', 'still_open') and updated >= self.since and de_id not in self.seen:
+                    if (attempts or 0) >= 1 + deadends.MAX_RETRIES:
+                        con.execute("UPDATE dead_ends SET status='retries_exhausted', note=?, updated=? WHERE id=?",
+                                    ("gave up after %d tries; needs a person" % (1 + deadends.MAX_RETRIES),
+                                     time.time(), de_id))
+                        con.commit()
+                        continue
+                    todo.append((de_id, query, reason, search_run))
             if not todo:
                 if STATE["status"] != "budget":
                     set_state("watching", "watching for dead ends", con, repairs=self.done)
@@ -201,7 +222,12 @@ class Autopilot:
             if self._budget_left() < MIN_BUDGET_USD:
                 set_state("budget", "budget reached: no more model calls this session", con, repairs=self.done)
                 return None
+            if llm_mod.repair_spent_today(con) >= llm_mod.REPAIR_DAILY_BUDGET_USD:
+                set_state("budget", "daily repair budget reached: no more repair calls today", con, repairs=self.done)
+                return None
             de_id, query, reason, search_run = todo[0]
+            con.execute("UPDATE dead_ends SET attempts=COALESCE(attempts,0)+1 WHERE id=?", (de_id,))
+            con.commit()
             return self.repair_one(con, de_id, query, reason, search_run)
         finally:
             con.close()
@@ -211,6 +237,10 @@ class Autopilot:
         try:
             llm = self.llm_factory(self.db, run_id)
             guard = self.guard_factory(self.db, run_id)
+            if hasattr(llm, "repair_budget"):
+                llm.repair_budget = llm_mod.REPAIR_DAILY_BUDGET_USD
+            if hasattr(guard, "repair_budget"):
+                guard.repair_budget = llm_mod.REPAIR_DAILY_BUDGET_USD
         except llm_mod.MissingKeyError as e:  # includes ModelUnavailable
             set_state("model_unavailable", "model unavailable: log in to AWS and the repair will start", con)
             record(con, run_id, "model_unavailable", {"why": str(e)[:200], "de_id": de_id})

@@ -6,7 +6,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app import actions, autopilot, catalog, config, control, fakes, ops
+from app import actions, autopilot, catalog, config, control, deadends, fakes, ops
 
 SECRET = "SECRET-NOTE-do-not-show"
 
@@ -100,6 +100,51 @@ def test_missing_credentials_become_model_unavailable(tmp_path):
     ap = autopilot.Autopilot(db, llm_factory=no_model, guard_factory=lambda d, r: None)
     ap.tick()
     assert autopilot.STATE["status"] == "model_unavailable" and 1 not in ap.seen
+
+
+def _open_dead_end(db, query, status="open", attempts=0):
+    c = autopilot.connect(db)
+    deadends.init(c)
+    c.execute("INSERT INTO dead_ends (ts,updated,run_id,query,conditions,key,reason,status,attempts) "
+              "VALUES (?,?,?,?,?,?,?,?,?)", (time.time(), time.time(), "s", query,
+              json.dumps({"must": [], "prefer": [], "avoid": [], "request": {"text": query}}),
+              query + str(time.time_ns()), "none", status, attempts))
+    c.commit()
+    de_id = c.execute("SELECT last_insert_rowid()").fetchone()[0]
+    c.close()
+    return de_id
+
+
+def test_control_autopilot_enforces_attempt_and_duplicate_limits(tmp_path, monkeypatch):
+    db = build(tmp_path)
+    exhausted = _open_dead_end(db, "pink round frames", attempts=3)
+    _open_dead_end(db, "thin gold temples", status="fixed")
+    duplicate = _open_dead_end(db, "thin gold temples")
+    called = []
+    monkeypatch.setattr(autopilot.llm_mod, "budget", lambda *a, **k: {"runtime_left": 0.5})
+    ap = autopilot.Autopilot(db, llm_factory=lambda *a: called.append("llm"), guard_factory=lambda *a: None)
+    ap.tick()
+    c = sqlite3.connect(db)
+    statuses = dict(c.execute("SELECT id,status FROM dead_ends"))
+    c.close()
+    assert statuses[exhausted] == "retries_exhausted"
+    assert statuses[duplicate] == "duplicate"
+    assert called == []
+
+
+def test_control_autopilot_stops_at_daily_repair_budget(tmp_path, monkeypatch):
+    db = build(tmp_path)
+    de_id = _open_dead_end(db, "pink round frames")
+    called = []
+    monkeypatch.setattr(autopilot.llm_mod, "budget", lambda *a, **k: {"runtime_left": 0.5})
+    monkeypatch.setattr(autopilot.llm_mod, "repair_spent_today", lambda con: 1.0)
+    ap = autopilot.Autopilot(db, llm_factory=lambda *a: called.append("llm"), guard_factory=lambda *a: None)
+    ap.tick()
+    c = sqlite3.connect(db)
+    status, attempts = c.execute("SELECT status,attempts FROM dead_ends WHERE id=?", (de_id,)).fetchone()
+    c.close()
+    assert status == "open" and attempts == 0
+    assert called == [] and autopilot.STATE["status"] == "budget"
 
 
 def test_metrics_on_a_fixture(tmp_path):

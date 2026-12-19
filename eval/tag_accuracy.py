@@ -18,6 +18,7 @@ from app import catalog
 from app.sampling import pick_sample
 
 NOT_FRAME_CONF = 0.8
+BLEND_TAU = 0.2
 SOURCES = "source LIKE 'vision%'"
 
 
@@ -76,11 +77,17 @@ def judge(trait, tag, lab):
         ok = {_shape(lab["shape"])} | ({_shape(lab["shape2"])} if lab.get("shape2") else set())
         return tag["shape"]["value"] in ok
     if trait == "shape_blend":
-        if not lab.get("shape2") or "other" in (lab["shape"], lab["shape2"]):
+        # Two classes. Human gave a second shape: right if the model's second weight reaches BLEND_TAU and its top
+        # two are that pair. Human gave none: right if the model's second weight is under BLEND_TAU.
+        # BLEND_TAU = 0.2 is the best of the tried values on dev only (see the commit message); none was good.
+        if lab["shape"] == "other" or lab.get("shape2") == "other":
             return None
         w = tag["shape"]["evidence"].get("merged_weights") or {}
-        top2 = set(sorted(w, key=w.get, reverse=True)[:2])
-        return top2 == {_shape(lab["shape"]), _shape(lab["shape2"])}
+        top = sorted(w, key=w.get, reverse=True)[:2]
+        second = w[top[1]] if len(top) > 1 else 0.0
+        if not lab.get("shape2"):
+            return second < BLEND_TAU
+        return second >= BLEND_TAU and set(top) == {_shape(lab["shape"]), _shape(lab["shape2"])}
     raise ValueError(trait)
 
 

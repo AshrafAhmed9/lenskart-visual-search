@@ -38,6 +38,8 @@ small,.muted{color:#666} textarea,input,select{font:inherit;padding:6px;max-widt
 <h2>Searches that found nothing</h2>
 <p class="help">When a shopper search finds nothing, or has to skip a condition it cannot check, it is listed here. A repair looks at the photos of frames that might fit, proposes fixes, and tries the search again.</p>
 <div id="dead"></div>
+<h2>Possible catalogue errors (not eyewear in the photo)</h2>
+<div id="flags"></div>
 <h2>Waiting for a person</h2>
 <p class="help">Fixes the system was not sure enough to publish by itself.</p><div id="queue"></div>
 <h2>Shopper reports</h2>
@@ -86,6 +88,7 @@ async function load(){
  if(DEMO&&!LIVE){b="Demo copy: repairs here use a simulated model and never touch the real catalogue. "+b;$("banner").className="demo"}else if(!LIVE){b="Repairs are switched off on this database: a model key is needed. "+b;$("banner").className=""}else $("banner").className="";
  $("banner").textContent=b;
  const canRun=REV&&(DEMO||LIVE);
+ $("flags").innerHTML=(s.catalogue_flags||[]).length?(s.catalogue_flags||[]).map(f=>`<div class="card"><b>${esc(f.product_id)}</b> ${esc(f.name||"")} <small>photo looks like: ${esc(f.item_type)} (model confidence ${Number(f.confidence).toFixed(2)}). Please check; nothing was changed or hidden.</small></div>`).join(""):"<small>None.</small>";
  $("dead").innerHTML=s.dead_ends.map(d=>{const rep=d.report;return `<div class="card"><div class="fx"><b>${esc(d.query)}</b> <span class="pill ${esc(d.status)}">${esc(STATUS[d.status]||d.status)}</span> ${d.simulated?SIM:""}</div>
   <small>Seen ${d.occurrences} time${d.occurrences==1?"":"s"}. Why it is listed: ${esc(REASON(d.reason))}.</small><br>
   ${d.note?`<div>${esc(d.note)}</div>`:""}

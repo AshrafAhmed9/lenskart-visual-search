@@ -50,8 +50,6 @@ BAND_MM = {"small": 131.0, "medium": 136.0, "large": 142.0}  # centres of catalo
 CAT = ["colour", "transparency", "shape", "size", "rim", "material", "thickness", "bridge", "gender", "kind"]
 MEM_KEYS = ["colour", "shape", "material", "rim", "thickness"]
 SOFT = ("style", "occasion")  # opinion lists from photo tags; only ever preferences
-HIDDEN_ITEMS = ("lens_case", "accessory", "other")  # item_type values kept out of results
-ITEM_CONF = 0.6
 LOOK_TRAITS = {"colour", "transparency", "pastel", "shape", "thickness", "bridge"}
 TOK = re.compile(r"[a-z0-9]+")
 
@@ -125,11 +123,6 @@ class Index:
             self.soft[f] = [set(filter(None, str(t[f]["value"]).split(","))) if f in t else set()
                             for t in self.traits]
             self.soft_conf[f] = np.array([t[f]["confidence"] or 0.0 if f in t else 0.0 for t in self.traits], float)
-        # catalogue errors: the photo says this is not eyewear. Hidden from search, never edited or deleted.
-        self.not_eyewear = np.array([bool((t.get("item_type") or {}).get("value") in HIDDEN_ITEMS
-                                          and ((t.get("item_type") or {}).get("confidence") or 0) >= ITEM_CONF
-                                          and (t.get("item_type") or {}).get("source") == "photo")
-                                     for t in self.traits], bool)
         self.price = np.array([np.nan if r.get("price") is None else r["price"] for r in rows], float)
         self.width = np.array([np.nan if r.get("frame_width_mm") is None else r["frame_width_mm"] for r in rows], float)
         self.lens = np.array([np.nan if r.get("lens_width_mm") is None else r["lens_width_mm"] for r in rows], float)
@@ -238,7 +231,7 @@ class Index:
 
     # -- ranking -------------------------------------------------------
     def candidates(self, must, avoid):
-        ok = ~self.not_eyewear
+        ok = np.ones(len(self), bool)
         for c in must:
             ok &= self.mask(c)
         for c in avoid:
@@ -250,7 +243,6 @@ class Index:
         """-> list of (index, components dict), best first."""
         if ok is None:
             ok = self.candidates(must, avoid)
-        ok = ok & ~self.not_eyewear
         for pid in exclude:
             if pid in self.pos:
                 ok = ok.copy()

@@ -317,8 +317,8 @@ class Engine:
                 label = str(vals[0]).replace("_", " ")
                 src = t.get(f, {}).get("source")
                 said.append(f"{label} {f}" if f in ("size", "rim") else label)
-                if src == "catalogue" and f in ("colour", "transparency", "shape"):
-                    said[-1] += " (catalogue)"
+                if src in ("catalogue", "photo") and f in ("colour", "transparency", "shape", "rim"):
+                    said[-1] += " (%s)" % src
         return said, unknown
 
     @staticmethod
@@ -375,6 +375,10 @@ class Engine:
         warn = verify.warnings(fr, [c for c in conds if c["field"] != "shape_blend"])
         if any(c["field"] == "shape_blend" for c in conds) and not fr["shape_photo"]:
             warn.append("shape blend: not confirmed from photo")
+        it = t.get("item_type", {})
+        if it.get("source") == "photo" and it.get("value") not in (None, "frame", "sunglasses"):
+            warn.append("flagged: may not be a frame (photo looks like a %s); a person will check" %
+                        str(it["value"]).replace("_", " "))
         if fr["product_id"] in vis.get("unverified", []):
             warn.append("photo check timed out: unverified")
         if vis.get("results", {}).get(fr["product_id"]) is False:

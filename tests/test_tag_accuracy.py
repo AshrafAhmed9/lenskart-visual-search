@@ -43,7 +43,8 @@ def test_scores_splits_exclusions_and_wilson(tmp_path, monkeypatch):
     assert test["left_out"]["no_human_label"] == 1 and test["left_out"]["no_photo_tags"] == 0  # P7 has no label
     assert test["traits"]["pastel"]["label_unclear_or_n_a"] == 1
     assert test["traits"]["shape"]["right"] == "3/3"
-    assert test["traits"]["shape_blend"]["right"] == "1/1"  # P4: top two weights are cat_eye and square
+    assert "P4" not in test["traits"]["shape_blend"]["disagreements"]  # top two weights are the labelled pair
+    assert "P5" in test["traits"]["shape_blend"]["disagreements"]  # no second shape labelled, model gives 0.3
     multi = ta.judge("colour_multi_aware", tags := {"colour": {"value": "brown"}, "secondary_colour": {"value": "red"}},
                      {"colour": "multi"})
     assert multi is True and ta.judge("colour", tags, {"colour": "multi"}) is False

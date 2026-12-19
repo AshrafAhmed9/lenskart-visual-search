@@ -24,6 +24,9 @@ CREATE INDEX IF NOT EXISTS edges_dst ON edges (dst, rel, active);
 CATALOGUE_TRAITS = {"color": "colour", "shape": "shape", "rim": "rim", "material_group": "material",
                     "size_group": "size", "kind": "kind", "gender": "gender"}
 CATALOGUE_CONF = 0.6
+# A photo tag beats the catalogue only when it is confident and not flagged for review. Otherwise the
+# catalogue value stands (and the photo value is kept as photo_alt); with no catalogue value the photo is used.
+PHOTO_MIN_CONF = 0.8
 PHOTO_TRAITS = ("transparency", "colour", "secondary_colour", "finish", "bridge", "rim", "thickness",
                 "pastel", "shape", "decoration", "style", "occasion", "item_type")
 
@@ -125,15 +128,24 @@ def _layer(base, row, tags, corrections):
             out[trait] = {"value": v, "confidence": CATALOGUE_CONF, "source": "catalogue"}
     if norm_catalogue("colour", row.get("color")) == "clear":
         out["transparency"] = {"value": "transparent", "confidence": 0.5, "source": "catalogue"}
-    for trait, (val, conf, src) in tags.items():
+    for trait, (val, conf, src, nr) in tags.items():
         if src == "catalogue" or trait not in PHOTO_TRAITS:
             continue  # tagger fallback rows just echo the catalogue
         val = _photo_value(trait, val)
-        if val is not None:
-            out[trait] = {"value": val, "confidence": conf if conf is not None else 0.5, "source": "photo"}
+        if val is None:
+            continue
+        conf = conf if conf is not None else 0.5
+        sure = conf >= PHOTO_MIN_CONF and not nr
+        if trait in out and not sure and trait in HARD_TRAITS:
+            out[trait]["photo_alt"] = {"value": val, "confidence": conf, "needs_review": bool(nr)}
+            continue
+        out[trait] = {"value": val, "confidence": conf, "source": "photo"}
     for trait, val in corrections.items():
         out[trait] = {"value": val, "confidence": 1.0, "source": "correction"}
     return out
+
+
+HARD_TRAITS = {"colour", "shape", "rim", "transparency"}  # traits the catalogue also states
 
 
 def _tags_table(con):
@@ -149,9 +161,9 @@ def effective_traits(con, product_id):
     row = dict(zip(cols, tuple(r))) if r is not None else {}
     tags = {}
     if _tags_table(con):
-        for t, v, c, s in con.execute("SELECT trait,value,confidence,source FROM tags WHERE product_id=?",
-                                      (product_id,)):
-            tags[t] = (v, c, s)
+        for t, v, c, s, nr in con.execute("SELECT trait,value,confidence,source,needs_review FROM tags "
+                                          "WHERE product_id=?", (product_id,)):
+            tags[t] = (v, c, s, nr)
     corr = {}
     for e in reversed(neighbors(con, f"frame:{product_id}", "corrected_to")):  # oldest first, newest wins
         name, val = split_trait(e["dst"])
@@ -166,8 +178,8 @@ def all_effective_traits(con):
     rows = {r[0]: dict(zip(cols, tuple(r))) for r in con.execute("SELECT * FROM products")}
     tags = {}
     if _tags_table(con):
-        for p, t, v, c, s in con.execute("SELECT product_id,trait,value,confidence,source FROM tags"):
-            tags.setdefault(p, {})[t] = (v, c, s)
+        for p, t, v, c, s, nr in con.execute("SELECT product_id,trait,value,confidence,source,needs_review FROM tags"):
+            tags.setdefault(p, {})[t] = (v, c, s, nr)
     corr = {}
     for src, dst in con.execute("SELECT src,dst FROM edges WHERE rel='corrected_to' AND active=1 ORDER BY id"):
         name, val = split_trait(dst)

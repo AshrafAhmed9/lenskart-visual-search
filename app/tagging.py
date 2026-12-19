@@ -258,6 +258,7 @@ def merge_shape(front, side, lens_ratio=None):
 
 
 WORN_FACTOR = 0.85
+TRANSPARENCY_REVIEW_BELOW = 0.75
 
 
 def merge_lists(trait, front, side):
@@ -297,6 +298,8 @@ def merge_frame(front, side, pix_front, pix_side=None):
         v, c, r, note = merge_categorical(t, a, b, fam if t == "colour" else None)
         if worn and t == "transparency" and a:
             v, c, r, note = a["value"], round(min(a["confidence"], 0.9) * WORN_FACTOR, 3), False, "front_only_side_view_limited"
+        if t == "transparency" and c < TRANSPARENCY_REVIEW_BELOW:
+            r = True  # a weak transparency call goes to a person
         ev = {"front": a, "side": b, "rule": note}
         if t == "colour":
             ev["pixels"] = _pix_summary(pix_front, pix_side)

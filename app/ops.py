@@ -168,7 +168,7 @@ def state(request: Request):
         for c in open_cases:
             c["conditions"] = json.loads(c["conditions"] or "{}")
         return {"role": _role(request), "reviewer_configured": bool(_pin()), "demo": config.is_demo(con),
-                "live_models": os.environ.get("DEAD_END_LIVE") == "1", "queue": queue, "open_cases": open_cases, "dead_ends": _dead_ends(con), "published": published,
+                "live_models": os.environ.get("DEAD_END_LIVE") == "1", "queue": queue, "open_cases": open_cases, "dead_ends": _dead_ends(con), "catalogue_flags": _catalogue_flags(con), "published": published,
                 "actions": acts, "cases": cases, "tiers": policy.TIER_TABLE,
                 "limits": {"writes_per_run": policy.MAX_WRITES_PER_RUN, "fields": list(policy.FIXABLE_FIELDS)}}
     finally:
@@ -240,6 +240,17 @@ def photo(pid: str, view: str):
 
 
 # ---------------------------------------------------------------- dead ends
+def _catalogue_flags(con):
+    """Photos the tagger says are not eyewear (case, cloth). For a person to check; nothing is hidden or edited."""
+    try:
+        return _rows(con, "SELECT t.product_id, p.name, t.value AS item_type, t.confidence FROM tags t "
+                          "JOIN products p ON p.product_id=t.product_id WHERE t.trait='item_type' "
+                          "AND t.value NOT IN ('frame','sunglasses') AND t.source LIKE 'vision%' "
+                          "ORDER BY t.product_id LIMIT 100")
+    except sqlite3.Error:
+        return []
+
+
 def _dead_ends(con):
     out = []
     for d in _rows(con, "SELECT * FROM dead_ends ORDER BY CASE status WHEN 'open' THEN 0 WHEN 'still_open' THEN 1 "

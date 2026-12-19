@@ -33,7 +33,9 @@ def test_worn_side_does_not_override_front_for_shape_and_transparency():
     front = tagging.validate_view(view(trans="transparent", shape="round"))
     side = tagging.validate_view(view(trans="opaque", shape="square", kind="worn_by_person"))
     rows = tagging.merge_frame(front, side, None)
-    assert rows["transparency"]["value"] == "transparent" and not rows["transparency"]["needs_review"]
+    assert rows["transparency"]["value"] == "transparent"
+    assert rows["transparency"]["needs_review"]  # 0.68 is under the 0.75 review line, but not because of disagreement
+    assert rows["transparency"]["evidence"]["rule"] == "front_only_side_view_limited"
     assert rows["transparency"]["confidence"] == pytest.approx(0.8 * 0.85, abs=0.01)
     assert rows["shape"]["value"] == "round" and not rows["shape"]["needs_review"]
     assert rows["shape"]["evidence"]["rule"] == "front_only_side_view_limited"
@@ -91,11 +93,16 @@ def tagged(tmp_path):
     return db
 
 
-def test_party_query_ranks_tagged_party_frame_with_suggestion_and_hides_non_eyewear(tagged):
+def test_party_query_ranks_tagged_party_frame_with_suggestion_and_flags_non_eyewear_without_hiding(tagged):
     eng = Engine(tagged)
     r = eng.search("frames for a party", trace_on=False)
     ids = [c["product_id"] for c in r["results"]]
-    assert ids[0] == "P0000" and "P0002" not in ids  # the lens case never appears
+    assert ids[0] == "P0000" and "P0002" in ids  # item_type never hides a frame; it flags it for a person
+    flagged = next(c for c in r["results"] if c["product_id"] == "P0002")
+    assert any("flagged: may not be a frame" in w for w in flagged["warnings"])
+    from app import ops
+    q = ops._catalogue_flags(sqlite3.connect(tagged))
+    assert [f["product_id"] for f in q] == ["P0002"] and q[0]["item_type"] == "lens_case"
     why = " ".join(r["results"][0]["why"])
     assert "Suggestion, party:" in why and "confidence" in why and "bold" in why
     assert r["parsed"]["must"] == []

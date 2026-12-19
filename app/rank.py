@@ -1,7 +1,8 @@
 """Filter on must/avoid, then a weighted score. Arrays are built once at startup.
 
 score = 3.0*look + 1.5*memory + 1.0*face + 1.0*size + 1.0*rx + 0.3*lex + 0.1*pop
-  look   mean over must and prefer conditions: must = trust in the tag (catalogue 0.6, photo = its
+  look   shape wishes use overlap 1 - 0.5*sum|target - frame weights| (blend 1.0, pure shape 0.5).
+         Mean over must and prefer conditions: must = trust in the tag (catalogue 0.6, photo = its
          confidence, correction 1.0); prefer = degree of match (shape blends use the shape weights,
          pastel uses the pastel score). With no conditions it is 0.5.
   memory tanh of liked(+) / rejected(-) edges: a frame-edge counts by the share of traits
@@ -39,6 +40,7 @@ FACE_RULES = {
     "oblong": {"round": 0.8, "square": 0.6, "aviator": 0.5, "geometric": 0.4, "cat_eye": 0.2,
                "oval": 0.0, "browline": 0.2, "rectangle": -0.8},
 }
+BLEND_MIN = 0.2
 BAND_MM = {"small": 131.0, "medium": 136.0, "large": 142.0}  # centres of catalogue frame widths
 CAT = ["colour", "transparency", "shape", "size", "rim", "material", "thickness", "bridge", "gender", "kind"]
 MEM_KEYS = ["colour", "shape", "material", "rim", "thickness"]
@@ -118,6 +120,8 @@ class Index:
                 if w and pid in self.pos and self.traits[self.pos[pid]].get("shape", {}).get("source") == "photo":
                     self.shape_w[self.pos[pid]] = [float(w.get(s, 0.0)) for s in SHAPES]
         self.shape_ix = ix
+        self.shape_photo = np.array([t.get("shape", {}).get("source") == "photo" and self.shape_w[i].sum() > 0
+                                     for i, t in enumerate(self.traits)], bool)
         pop = dict(con.execute("SELECT product_id,COUNT(*) FROM purchases GROUP BY product_id")) \
             if con.execute("SELECT 1 FROM sqlite_master WHERE name='purchases'").fetchone() else {}
         pa = np.array([pop.get(p, 0) for p in self.ids], float)
@@ -144,6 +148,10 @@ class Index:
         elif f == "pastel":
             m = (self.pastel >= 0.5) if "yes" in v else (self.pastel < 0.5)
             m = np.where(np.isnan(self.pastel), False, m)
+        elif f == "shape_blend":  # needs photo weights; both named shapes at least BLEND_MIN
+            m = self.shape_photo.copy()
+            for sh in v:
+                m &= self.shape_w[:, self.shape_ix[sh]] >= BLEND_MIN
         elif f == "colour":
             vs = set(v)
             m = np.array([bool(s & vs) for s in self.colourset])
@@ -161,6 +169,14 @@ class Index:
             self._cache[key] = m
         return m
 
+    def overlap(self, idx, weights):
+        """1 - 0.5 * sum|target - frame weights|: an exact blend scores 1.0, a pure shape 0.5."""
+        t = np.zeros(len(SHAPES))
+        for sh, x in weights.items():
+            if sh in self.shape_ix:
+                t[self.shape_ix[sh]] = float(x)
+        return 1 - 0.5 * np.abs(self.shape_w[idx] - t).sum(axis=1)
+
     def has_values(self, field):
         """False when no frame carries this trait at all (no photo tags yet)."""
         if field == "pastel":
@@ -172,7 +188,8 @@ class Index:
     def frame(self, i):
         t = self.traits[i]
         r = self.rows[i]
-        return {"product_id": self.ids[i], "traits": t, "colours": sorted(self.colourset[i]),
+        return {"product_id": self.ids[i], "traits": t, "shape_w": dict(zip(SHAPES, map(float, self.shape_w[i]))),
+                "shape_photo": bool(self.shape_photo[i]), "colours": sorted(self.colourset[i]),
                 "material_specific": r.get("material"), "price": r.get("price"),
                 "pastel": None if np.isnan(self.pastel[i]) else float(self.pastel[i]), "row": r}
 
@@ -200,7 +217,9 @@ class Index:
         parts = []
         for c in must:
             f = c["field"]
-            if f in self.conf:
+            if f == "shape_blend":
+                parts.append(self.overlap(idx, c["weights"]))
+            elif f in self.conf:
                 parts.append(self.conf[f][idx] * self.mask(c)[idx])
             elif f == "pastel":
                 parts.append(np.nan_to_num(self.pastel[idx]) if "yes" in c["values"] else 1 - np.nan_to_num(self.pastel[idx]))
@@ -208,10 +227,9 @@ class Index:
                 parts.append(np.ones(idx.size))
         for c in prefer:
             f = c["field"]
-            if f == "shape":
+            if f in ("shape", "shape_blend"):
                 w = c.get("weights") or {s: 1.0 / len(c["values"]) for s in c["values"]}
-                parts.append(sum(float(x) * self.shape_w[idx, self.shape_ix[s]] for s, x in w.items()
-                                 if s in self.shape_ix))
+                parts.append(self.overlap(idx, w))
             elif f == "pastel":
                 parts.append(np.nan_to_num(self.pastel[idx]))
             else:

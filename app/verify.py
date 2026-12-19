@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutTimeout
 
 LOOK_TRAITS = {"colour", "transparency", "pastel", "shape", "thickness", "bridge"}
 CONF_OK = 0.6
+BLEND_MIN = 0.2  # keep equal to rank.BLEND_MIN
 UNCONFIRMED = "not confirmed from photo"
 
 
@@ -15,6 +16,8 @@ def matches(frame, cond):
     t = frame["traits"]
     if f == "price_max":
         return frame["price"] is not None and frame["price"] <= float(v[0])
+    if f == "shape_blend":
+        return frame.get("shape_photo", False) and all(frame["shape_w"].get(sh, 0.0) >= BLEND_MIN for sh in v)
     if f == "pastel":
         p = frame["pastel"]
         return p is not None and ((p >= 0.5) if "yes" in v else (p < 0.5))

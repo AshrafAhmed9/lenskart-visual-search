@@ -9,7 +9,7 @@ from app.parse import validate_rx
 
 TOP = 10
 POOL = 40
-RELAX_ORDER = ["price_max", "colour", "material", "thickness", "bridge", "transparency", "pastel", "shape",
+RELAX_ORDER = ["shape_blend", "price_max", "colour", "material", "thickness", "bridge", "transparency", "pastel", "shape",
                "rim", "kind", "gender", "size"]
 
 
@@ -123,6 +123,10 @@ class Engine:
                 strip = lambda cs: [c for c in cs if c["field"] != "size"]  # noqa: E731
                 must, prefer, avoid = strip(must), strip(prefer), strip(avoid)
                 must = must + [{"field": "size", "values": [size]}]
+            # a blend request ("between round and square") is a hard condition on photo shape weights
+            for c in [c for c in prefer if c["field"] == "shape" and len(c.get("weights") or {}) >= 2]:
+                prefer.remove(c)
+                must = must + [{"field": "shape_blend", "values": list(c["weights"]), "weights": c["weights"]}]
             # a must on a trait nobody has data for cannot be checked: treat it as a wish and say so
             unavailable = [c["field"] for c in must if not ix.has_values(c["field"])]
             if unavailable:
@@ -160,6 +164,8 @@ class Engine:
                 log("relax", {"tried": [c["field"] for c in must + avoid]}, {"relaxed": relaxed}, time.perf_counter(),
                     "relaxed" if relaxed else "no_match")
                 if relaxed:
+                    if relaxed["cond"]["field"] == "shape_blend":
+                        prefer = prefer + [relaxed["cond"]]
                     must = [c for c in must if c is not relaxed["cond"]]
                     avoid = [c for c in avoid if c is not relaxed["cond"]]
                     relaxed = {"op": relaxed["op"], "field": relaxed["cond"]["field"],
@@ -198,7 +204,7 @@ class Engine:
         _, _, op, c = scored[0]
         m = [x for x in must if x is not c]
         a = [x for x in avoid if x is not c]
-        ranked, _ = run(m, a, prefer)
+        ranked, _ = run(m, a, prefer + ([c] if c["field"] == "shape_blend" else []))
         return {"op": op, "cond": c}, ranked
 
     def _card(self, fr, comp, conds, face, size, rx, vis):
@@ -211,7 +217,7 @@ class Engine:
                 said.append(f"under Rs {int(float(c['values'][0]))}")
             elif f == "pastel":
                 said.append("pastel")
-            elif f == "shape" and c.get("weights"):
+            elif f in ("shape", "shape_blend") and c.get("weights"):
                 said.append("shape between " + " and ".join(x.replace("_", " ") for x in c["weights"]))
             elif f in t:
                 said.append(f"{str(t[f]['value']).replace('_', ' ')} {f if f in ('size', 'rim') else ''}".strip())
@@ -234,7 +240,9 @@ class Engine:
             why.append("Similar to frames you liked")
         elif comp["memory"] < -0.1:
             why.append("Ranked lower: similar to frames you passed on")
-        warn = verify.warnings(fr, conds)
+        warn = verify.warnings(fr, [c for c in conds if c["field"] != "shape_blend"])
+        if any(c["field"] == "shape_blend" for c in conds) and not fr["shape_photo"]:
+            warn.append("shape blend: not confirmed from photo")
         if fr["product_id"] in vis.get("unverified", []):
             warn.append("photo check timed out: unverified")
         if vis.get("results", {}).get(fr["product_id"]) is False:

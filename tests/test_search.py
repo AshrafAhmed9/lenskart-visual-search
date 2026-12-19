@@ -259,3 +259,46 @@ def test_api_roundtrip(tmp_path, monkeypatch):
     assert c.get("/api/customers/SYN-C1").json()["customer_id"] == "SYN-C1"
     assert c.post("/api/search", json={"text": "x", "size": "huge"}).status_code == 422
     assert c.post("/api/search", json={"text": "x", "shopper_id": "a b;"}).status_code == 422
+
+
+# ---- in-between shapes ----
+def put_shapes(eng, spec):
+    """spec: {product_id: {shape: weight}} written as photo tags."""
+    import json
+    con = sqlite3.connect(eng.db_path)
+    con.execute("CREATE TABLE IF NOT EXISTS tags (product_id, trait, value, confidence, source, evidence, model, "
+                "image_hash, needs_review, created_at)")
+    for i, (pid, w) in enumerate(spec.items()):
+        top = max(w, key=w.get)
+        con.execute("INSERT INTO tags VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (pid, "shape", top, 0.9, "vision_two_view", json.dumps({"merged_weights": w}), "m", "h", 0,
+                     100 + i))
+    con.commit()
+
+
+def test_overlap_blend_beats_pure_shapes(eng):
+    put_shapes(eng, {"P0000": {"round": 1.0}, "P0001": {"square": 1.0}, "P0002": {"round": 0.5, "square": 0.5},
+                     "P0003": {"round": 0.6, "square": 0.3, "oval": 0.1}})
+    r = eng.search("somewhere between round and square", trace_on=False)
+    got = ids(r)
+    assert not r["no_match"]
+    assert got[0] == "P0002" and got == ["P0002", "P0003"]  # pure shapes excluded, exact blend first
+    ix = eng.index
+    pure = ix.overlap([ix.pos["P0000"]], {"round": .5, "square": .5})[0]
+    blend = ix.overlap([ix.pos["P0002"]], {"round": .5, "square": .5})[0]
+    assert pure == pytest.approx(0.5) and blend == pytest.approx(1.0)
+    for c in r["results"]:
+        assert not any("shape blend" in w for w in c["warnings"])
+
+
+def test_blend_needs_both_shapes_at_least_point_two(eng):
+    put_shapes(eng, {"P0000": {"round": 0.85, "square": 0.15}, "P0002": {"round": 0.8, "square": 0.2}})
+    assert ids(eng.search("between round and square", trace_on=False)) == ["P0002"]
+    fr = eng.index.frame(eng.index.pos["P0000"])
+    assert not verify.matches(fr, {"field": "shape_blend", "values": ["round", "square"]})
+
+
+def test_blend_catalogue_only_is_marked_nearest(eng):
+    r = eng.search("between round and square", trace_on=False)
+    assert r["no_match"] and r["relaxed"]["field"] == "shape_blend"
+    assert r["results"] and all(any("shape blend" in w for w in c["warnings"]) for c in r["results"])

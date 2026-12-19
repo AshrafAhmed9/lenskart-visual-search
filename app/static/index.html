@@ -1,0 +1,89 @@
+<!doctype html>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Find frames</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.45 system-ui,sans-serif;background:#faf9f7;color:#1d1d1f}
+main{max-width:980px;margin:0 auto;padding:16px}
+h1{font-size:22px;margin:8px 0 4px}p.sub{margin:0 0 14px;color:#555}
+form{display:flex;gap:8px}input[type=text]{flex:1;min-width:0;padding:12px;font-size:16px;border:1px solid #bbb;border-radius:8px}
+button{padding:12px 18px;font-size:16px;border:0;border-radius:8px;background:#1d3557;color:#fff;cursor:pointer}
+button.ghost{background:#fff;color:#1d3557;border:1px solid #1d3557;padding:6px 10px;font-size:14px}
+.ex{margin:10px 0;display:flex;flex-wrap:wrap;gap:6px}.ex a{font-size:14px;padding:4px 10px;border:1px solid #ccc;border-radius:14px;color:#333;text-decoration:none;background:#fff;cursor:pointer}
+details.opts{margin:10px 0}summary{cursor:pointer;color:#1d3557}
+.row{display:flex;flex-wrap:wrap;gap:10px;margin-top:8px}label{font-size:14px;display:flex;flex-direction:column;gap:3px}
+select,input.n{padding:8px;font-size:15px;border:1px solid #bbb;border-radius:6px;width:110px}
+#note{margin:14px 0;padding:10px 12px;border-radius:8px;background:#fff3cd;display:none}
+#meta{color:#555;font-size:14px;margin:8px 0}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
+.card{background:#fff;border:1px solid #e3e0da;border-radius:10px;overflow:hidden;display:flex;flex-direction:column}
+.card img{width:100%;aspect-ratio:3/2;object-fit:contain;background:#fff}
+.card .b{padding:10px;display:flex;flex-direction:column;gap:6px;flex:1}
+.card h3{font-size:15px;margin:0}.price{font-weight:600}
+.why{margin:0;padding-left:16px;font-size:14px;color:#333}.warn{font-size:13px;color:#8a4b00}
+.act{display:flex;gap:6px;margin-top:auto}.act button.on{background:#1d3557;color:#fff}
+#trace{white-space:pre-wrap;font:12px/1.4 ui-monospace,monospace;background:#fff;border:1px solid #ddd;padding:10px;display:none;overflow:auto}
+a.t{color:#1d3557;cursor:pointer;text-decoration:underline}
+</style>
+<main>
+<h1>Describe the glasses you want</h1>
+<p class="sub">Say it in your own words. You can include what you do not want, for example &ldquo;not black&rdquo;.</p>
+<form id="f"><input type="text" id="q" placeholder="thin metal frames, not black, for a small face" autofocus aria-label="Describe the frames"><button>Search</button></form>
+<div class="ex" id="ex"></div>
+<details class="opts"><summary>Add your face shape, frame size or prescription (optional)</summary>
+<div class="row">
+<label>Face shape<select id="face"><option value="">Not sure</option><option>round</option><option>square</option><option>oval</option><option>heart</option><option>oblong</option></select></label>
+<label>Frame size<select id="size"><option value="">Any</option><option>small</option><option>medium</option><option>large</option></select></label>
+<label>Sphere (power)<input class="n" id="sph" inputmode="decimal" placeholder="-4.5"></label>
+<label>Cylinder<input class="n" id="cyl" inputmode="decimal" placeholder="-1.0"></label>
+<label>Axis (1-180)<input class="n" id="axis" inputmode="numeric" placeholder="90"></label>
+</div></details>
+<div id="note"></div><div id="meta"></div><div id="grid"></div><pre id="trace"></pre>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const EX=["not black, thin metal, small face","clear pastel frames, a bit squarish, for my round face","kala nahi, patla metal ka frame, chhota face","red cat eye frames","gold or silver, no acetate, under 3000"];
+let sid=localStorage.sid||(localStorage.sid="web-"+Math.random().toString(36).slice(2,12));
+let run=null;
+$("ex").innerHTML=EX.map(t=>`<a>${t}</a>`).join("");
+$("ex").onclick=e=>{if(e.target.tagName=="A"){$("q").value=e.target.textContent;go()}};
+$("f").onsubmit=e=>{e.preventDefault();go()};
+const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+function rx(){const s=$("sph").value.trim(),c=$("cyl").value.trim(),a=$("axis").value.trim();
+ if(!s&&!c&&!a)return null;const d={};if(s)d.sph=parseFloat(s);if(c)d.cyl=parseFloat(c);if(a)d.axis=parseFloat(a);return {right:d,left:{...d}}}
+async function go(){
+ const text=$("q").value.trim();if(!text)return;
+ $("note").style.display="none";$("meta").textContent="Searching...";$("grid").innerHTML="";$("trace").style.display="none";
+ const body={text,shopper_id:sid,face_shape:$("face").value||null,size:$("size").value||null,rx:rx()};
+ let r;try{const res=await fetch("/api/search",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  if(!res.ok){$("meta").textContent="Something went wrong ("+res.status+"). Try a shorter request.";return}r=await res.json()}
+ catch(e){$("meta").textContent="Could not reach the server.";return}
+ run=r.run_id;
+ if(r.message){$("note").textContent=r.message;$("note").style.display="block"}
+ const p=r.parsed,parts=[];
+ const f=c=>c.field.replace("_max"," under")+" "+c.values.join(" or ");
+ if(p.must.length)parts.push("must have: "+p.must.map(f).join("; "));
+ if(p.avoid.length)parts.push("without: "+p.avoid.map(f).join("; "));
+ if(r.degraded)parts.push("basic reading mode");
+ $("meta").innerHTML=`${r.results.length} frames in ${r.timing_ms} ms. I read it as: ${esc(parts.join(" | ")||"anything")}. <a class="t" onclick="showTrace()">How was this found?</a>`;
+ $("grid").innerHTML=r.results.map(card).join("");
+}
+function card(c){return `<div class="card" data-id="${esc(c.product_id)}"><img src="${esc(c.photo)}" alt="${esc(c.name)}" loading="lazy" onerror="if(this.dataset.t)return;this.dataset.t=1;this.src='${esc(c.photo_fallback)}'">
+<div class="b"><h3>${esc(c.name)}</h3><div class="price">Rs ${Math.round(c.price||0)}</div><div style="font-size:13px;color:#555">${esc(c.brand)} &middot; ${esc((c.shape||"").replace("_"," "))} &middot; ${esc(c.colour||"")}</div>
+<ul class="why">${c.why.map(w=>`<li>${esc(w)}</li>`).join("")}</ul>
+${c.warnings.map(w=>`<div class="warn">&#9888; ${esc(w)}</div>`).join("")}
+<div class="act"><button class="ghost" onclick="fb(this,'like')">Like</button><button class="ghost" onclick="fb(this,'reject')">Not for me</button><button class="ghost" onclick="fb(this,'wrong')">Wrong result</button></div></div></div>`}
+async function fb(b,kind){
+ const id=b.closest(".card").dataset.id;let note="";
+ if(kind=="wrong")note=prompt("What is wrong with this result?")||"";
+ await fetch("/api/feedback",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({run_id:run,product_id:id,kind,note,shopper_id:sid})});
+ b.classList.add("on");b.textContent=kind=="like"?"Liked":kind=="reject"?"Noted, search again":"Reported";
+}
+async function showTrace(){
+ const r=await fetch("/api/trace/"+run);if(!r.ok)return;const t=await r.json();
+ $("trace").textContent=t.steps.map(s=>`${s.name}  ${s.latency_ms.toFixed(1)} ms  ${s.verdict||""}`).join("\n")+
+  (t.model_calls.length?"\n\nmodel calls: "+t.model_calls.length+", cost $"+t.total_cost_usd.toFixed(4):"\n\nNo model calls, cost $0")+
+  `\n\nFull record: /api/trace/${run}`;
+ $("trace").style.display="block";
+}
+</script>

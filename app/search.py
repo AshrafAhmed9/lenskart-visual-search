@@ -1,0 +1,290 @@
+"""The search pipeline: parse, filter, rank, verify, cards. Every step is traced."""
+import sqlite3
+import threading
+import time
+
+from app import graph, parse as parser, rank, trace, verify
+from app.catalog import DEFAULT_DB
+from app.parse import validate_rx
+
+TOP = 10
+POOL = 40
+RELAX_ORDER = ["price_max", "colour", "material", "thickness", "bridge", "transparency", "pastel", "shape",
+               "rim", "kind", "gender", "size"]
+
+
+def _con(path):
+    con = sqlite3.connect(path, timeout=30)
+    return con
+
+
+class Engine:
+    def __init__(self, db_path=DEFAULT_DB, llm=None, vision=None):
+        self.db_path, self.llm, self.vision = db_path, llm, vision
+        self.lock = threading.Lock()
+        con = _con(db_path)
+        try:
+            graph.init(con)
+            trace.init(con)
+            rank.seed_graph_rules(con)
+            build_graph(con)
+            self.index = rank.Index(con)
+        finally:
+            con.close()
+
+    def _refresh(self, con):
+        if rank.signature(con) != self.index.signature:
+            with self.lock:
+                if rank.signature(con) != self.index.signature:
+                    self.index = rank.Index(con)
+
+    # -- shoppers ------------------------------------------------------
+    def customer(self, cid):
+        con = _con(self.db_path)
+        try:
+            con.row_factory = sqlite3.Row
+            r = con.execute("SELECT * FROM customers WHERE customer_id=?", (cid,)).fetchone()
+            if not r:
+                return None
+            r = dict(r)
+            rx = {}
+            for eye in ("right", "left"):
+                d = {}
+                for k in ("sph", "cyl", "axis"):
+                    v = (r.get(f"{k}_{eye}") or "").strip()
+                    if v:
+                        try:
+                            d[k] = float(v)
+                        except ValueError:
+                            pass
+                if d:
+                    rx[eye] = d
+            mem = graph.neighbors(con, f"shopper:{cid}", "liked") + graph.neighbors(con, f"shopper:{cid}", "rejected")
+            bought = [e["dst"][6:] for e in graph.neighbors(con, f"shopper:{cid}", "bought")]
+            return {"customer_id": cid, "face_shape": (r.get("face_shape") or "").lower() or None,
+                    "gender": r.get("customer_gender"), "age_band": r.get("age_band"), "vision": r.get("vision"),
+                    "rx": rx or None, "bought": bought,
+                    "memory": [{"edge_id": e["id"], "rel": e["rel"], "dst": e["dst"], "weight": e["weight"]}
+                               for e in mem]}
+        finally:
+            con.close()
+
+    def feedback(self, run_id, product_id, kind, note="", shopper_id=None):
+        """kind: like | reject | wrong. like/reject also write a memory edge for the shopper."""
+        con = _con(self.db_path)
+        try:
+            trace.init(con)
+            con.execute("INSERT INTO feedback (run_id,product_id,kind,note,ts) VALUES (?,?,?,?,?)",
+                        (run_id, product_id, kind, note or "", time.time()))
+            con.commit()
+            if shopper_id and kind in ("like", "reject"):
+                node, rel, opp = f"shopper:{shopper_id}", "liked" if kind == "like" else "rejected", \
+                    "rejected" if kind == "like" else "liked"
+                for e in graph.neighbors(con, node, opp):
+                    if e["dst"] == f"frame:{product_id}":
+                        graph.deactivate_edge(con, e["id"])
+                if not any(e["dst"] == f"frame:{product_id}" for e in graph.neighbors(con, node, rel)):
+                    graph.add_edge(con, node, rel, f"frame:{product_id}", 1.0, "feedback")
+            return {"ok": True}
+        finally:
+            con.close()
+
+    # -- search --------------------------------------------------------
+    def search(self, text, shopper_id=None, face_shape=None, size=None, rx=None, k=TOP, trace_on=True,
+               run_id=None, known_ids=None):
+        t_all = time.perf_counter()
+        run_id = run_id or trace.new_run_id()
+        con = _con(self.db_path)
+        steps = []
+
+        def log(name, inputs, output, t0, verdict=None, cost=0.0):
+            ms = (time.perf_counter() - t0) * 1000
+            steps.append({"name": name, "ms": round(ms, 2), "verdict": verdict})
+            if trace_on:
+                trace.step(con, run_id, name, inputs, output, ms, cost, verdict)
+        try:
+            self._refresh(con)
+            ix = self.index
+            t0 = time.perf_counter()
+            p = parser.parse(text, self.llm)
+            log("parse", {"text": text}, {k_: p[k_] for k_ in ("must", "prefer", "avoid", "face_shape", "rx",
+                                                              "clarify", "degraded", "source", "suspicious",
+                                                              "cached")}, t0,
+                "degraded" if p["degraded"] else "ok")
+            must, prefer, avoid = p["must"], p["prefer"], p["avoid"]
+            cust = self.customer(shopper_id) if shopper_id and shopper_id.startswith("SYN-") else None
+            face = (face_shape or p["face_shape"] or (cust or {}).get("face_shape") or "").lower() or None
+            if face and face not in rank.FACE_RULES:
+                face = None
+            rxv = rx or p["rx"] or (cust or {}).get("rx")
+            clarify = p["clarify"] or (validate_rx(rx) if rx else None) or (validate_rx(rxv) if rxv else None)
+            if size:
+                size = size.lower()
+                strip = lambda cs: [c for c in cs if c["field"] != "size"]  # noqa: E731
+                must, prefer, avoid = strip(must), strip(prefer), strip(avoid)
+                must = must + [{"field": "size", "values": [size]}]
+            # a must on a trait nobody has data for cannot be checked: treat it as a wish and say so
+            unavailable = [c["field"] for c in must if not ix.has_values(c["field"])]
+            if unavailable:
+                prefer = prefer + [c for c in must if c["field"] in unavailable]
+                must = [c for c in must if c["field"] not in unavailable]
+            base = {"unavailable": unavailable, "run_id": run_id, "query": text, "parsed": {"must": must, "prefer": prefer, "avoid": avoid},
+                    "face_shape": face, "size": size, "rx": rxv, "degraded": p["degraded"],
+                    "suspicious_input": p["suspicious"], "trace_url": f"/api/trace/{run_id}",
+                    "tag_basis": "photo" if (ix.src["colour"] == "photo").any() else "catalogue_only"}
+            if clarify:
+                log("clarify", {}, {"question": clarify}, time.perf_counter(), "needs_answer")
+                return self._finish(base, [], False, None, clarify, steps, t_all)
+
+            node = f"shopper:{shopper_id}" if shopper_id else None
+            memory, excluded = [], set()
+            if node:
+                memory = graph.neighbors(con, node, "liked") + graph.neighbors(con, node, "rejected")
+                excluded = {e["dst"][6:] for e in memory if e["rel"] == "rejected" and e["dst"].startswith("frame:")}
+            fvec = rank.face_vector(con, face)
+            qtok = [w for w in parser.tokens(text) if len(w) > 2 and w not in parser._FILLER]
+
+            def run(m, a, pr):
+                t1 = time.perf_counter()
+                ranked = ix.rank(m, pr, a, qtok, face, fvec if face else None, size, rxv, memory, excluded, POOL)
+                return ranked, t1
+
+            t0 = time.perf_counter()
+            ranked, t1 = run(must, avoid, prefer)
+            log("filter_rank", {"must": must, "avoid": avoid, "prefer": prefer, "size_hard": size},
+                {"candidates": int(ix.candidates(must, avoid).sum()), "pool": len(ranked)}, t0,
+                "ok" if ranked else "no_match")
+            relaxed = None
+            if not ranked:
+                relaxed, ranked = self._relax(ix, must, avoid, prefer, run, size)
+                log("relax", {"tried": [c["field"] for c in must + avoid]}, {"relaxed": relaxed}, time.perf_counter(),
+                    "relaxed" if relaxed else "no_match")
+                if relaxed:
+                    must = [c for c in must if c is not relaxed["cond"]]
+                    avoid = [c for c in avoid if c is not relaxed["cond"]]
+                    relaxed = {"op": relaxed["op"], "field": relaxed["cond"]["field"],
+                               "values": relaxed["cond"]["values"]}
+            t0 = time.perf_counter()
+            frames = [(ix.frame(i), comp) for i, comp in ranked]
+            kept, dropped = verify.verify([f for f, _ in frames], must, avoid,
+                                          known_ids if known_ids is not None else set(ix.ids))
+            comp_by = {f["product_id"]: c for f, c in frames}
+            kept = kept[:k]
+            log("verify", {"checked": len(frames)}, {"kept": len(kept), "dropped": dropped}, t0,
+                "ok" if not dropped else "dropped")
+            vis = verify.vision_check(kept, must + avoid, self.vision, 0.8)
+            if vis["status"] != "inactive":
+                log("vision_check", {"top": [f["product_id"] for f in kept[:3]]}, vis, time.perf_counter(), "ran")
+            conds = must + prefer
+            cards = [self._card(f, comp_by[f["product_id"]], conds, face, size, rxv, vis) for f in kept]
+            no_match = not kept or relaxed is not None
+            return self._finish(base, cards, no_match, relaxed, None, steps, t_all, dropped, vis["status"])
+        finally:
+            con.close()
+
+    def _relax(self, ix, must, avoid, prefer, run, size):
+        """Drop one named condition (never the hard size band) and return what is nearest."""
+        tries = [("must", c) for c in must if not (size and c["field"] == "size")] + [("avoid", c) for c in avoid]
+        scored = []
+        for op, c in tries:
+            m = [x for x in must if x is not c]
+            a = [x for x in avoid if x is not c]
+            n = int(ix.candidates(m, a).sum())
+            if n:
+                scored.append((-min(n, 5), RELAX_ORDER.index(c["field"]) if c["field"] in RELAX_ORDER else 99, op, c))
+        if not scored:
+            return None, []
+        scored.sort(key=lambda s: s[:2])
+        _, _, op, c = scored[0]
+        m = [x for x in must if x is not c]
+        a = [x for x in avoid if x is not c]
+        ranked, _ = run(m, a, prefer)
+        return {"op": op, "cond": c}, ranked
+
+    def _card(self, fr, comp, conds, face, size, rx, vis):
+        r, t = fr["row"], fr["traits"]
+        why = []
+        said = []
+        for c in conds:
+            f = c["field"]
+            if f == "price_max":
+                said.append(f"under Rs {int(float(c['values'][0]))}")
+            elif f == "pastel":
+                said.append("pastel")
+            elif f == "shape" and c.get("weights"):
+                said.append("shape between " + " and ".join(x.replace("_", " ") for x in c["weights"]))
+            elif f in t:
+                said.append(f"{str(t[f]['value']).replace('_', ' ')} {f if f in ('size', 'rim') else ''}".strip())
+        if said:
+            why.append("Matches what you asked for: " + ", ".join(dict.fromkeys(said)))
+        if face and comp["face"] >= 0.3:
+            why.append(f"Style guidance: {t.get('shape', {}).get('value', '').replace('_', ' ')} frames balance a "
+                       f"{face} face")
+        elif face and comp["face"] <= -0.3:
+            why.append(f"Style guidance: this shape is a weaker pick for a {face} face")
+        if size:
+            mm = r.get("frame_width_mm")
+            why.append(f"Size {size}: {int(mm)} mm wide" if comp["size_basis"] == "mm" and mm
+                       else f"Size {size}: from the catalogue size band (no width in mm)")
+        if comp["rx"] > 0.1:
+            why.append("Small lens and full rim suit a strong minus prescription")
+        elif comp["rx"] < -0.1:
+            why.append("Large lens or thin rim is less ideal for a strong minus prescription")
+        if comp["memory"] > 0.1:
+            why.append("Similar to frames you liked")
+        elif comp["memory"] < -0.1:
+            why.append("Ranked lower: similar to frames you passed on")
+        warn = verify.warnings(fr, conds)
+        if fr["product_id"] in vis.get("unverified", []):
+            warn.append("photo check timed out: unverified")
+        if vis.get("results", {}).get(fr["product_id"]) is False:
+            warn.append("photo check disagrees")
+        pid = fr["product_id"]
+        return {"product_id": pid, "name": r.get("name"), "brand": r.get("brand"), "price": r.get("price"),
+                "kind": r.get("kind"), "shape": t.get("shape", {}).get("value"),
+                "colour": t.get("colour", {}).get("value"), "size_band": t.get("size", {}).get("value"),
+                "photo": f"/photo/{pid}/front" if r.get("front_path") else r.get("image_url"),
+                "photo_fallback": r.get("image_url"), "why": why[:4], "warnings": warn,
+                "score": round(comp["total"], 3), "components": {k: round(v, 3) for k, v in comp.items()
+                                                                 if k != "size_basis"},
+                "size_basis": comp["size_basis"]}
+
+    def _finish(self, base, cards, no_match, relaxed, clarify, steps, t_all, dropped=(), vision="inactive"):
+        ms = (time.perf_counter() - t_all) * 1000
+        msg = None
+        if clarify:
+            msg = clarify
+        elif no_match and relaxed:
+            msg = (f"Nothing matches all of it. Closest frames below, with "
+                   f"{'not ' if relaxed['op'] == 'avoid' else ''}{relaxed['field']} "
+                   f"{'/'.join(map(str, relaxed['values']))} relaxed.")
+        elif no_match:
+            msg = "No frames match that, and no single change would fix it."
+        if base.get("unavailable") and not msg:
+            msg = (f"Can't check {', '.join(base['unavailable'])} yet (no photo tags), so it only nudges the "
+                   f"order. Everything else is a hard match.")
+        return {**base, "results": cards, "no_match": bool(no_match), "relaxed": relaxed, "clarify": clarify,
+                "message": msg, "verify_dropped": [list(d) for d in dropped], "vision": vision,
+                "timing_ms": round(ms, 1), "steps": steps}
+
+
+def build_graph(con):
+    """Frame, size and shopper edges from the catalogue, tags and customers. Runs once per database."""
+    graph.init(con)
+    if con.execute("SELECT 1 FROM edges WHERE source='build' LIMIT 1").fetchone():
+        return
+    now = time.time()
+    rows = []
+    for pid, traits in graph.all_effective_traits(con).items():
+        for name, t in traits.items():
+            rows.append((f"frame:{pid}", "has_trait", graph.trait_node(name, t["value"]), t["confidence"],
+                         "build", 1, now))
+        if "size" in traits:
+            rows.append((f"frame:{pid}", "fits_size", f"size:{traits['size']['value']}", 1.0, "build", 1, now))
+    for cid, face in con.execute("SELECT customer_id,face_shape FROM customers"):
+        if face:
+            rows.append((f"shopper:{cid}", "has_face", f"face:{face.lower()}", 1.0, "build", 1, now))
+    for cid, pid in con.execute("SELECT customer_id,product_id FROM purchases"):
+        rows.append((f"shopper:{cid}", "bought", f"frame:{pid}", 1.0, "build", 1, now))
+    con.executemany("INSERT INTO edges (src,rel,dst,weight,source,active,ts) VALUES (?,?,?,?,?,?,?)", rows)
+    con.commit()

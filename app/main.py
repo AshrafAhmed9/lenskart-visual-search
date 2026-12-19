@@ -103,3 +103,114 @@ def img(product_id: str, view: str):
     if not row or not row[0] or not Path(row[0]).is_file():
         raise HTTPException(404)
     return FileResponse(row[0])
+
+
+# ---------------------------------------------------------------- shopper search
+import re  # noqa: E402
+
+from app import trace as _trace  # noqa: E402
+from app.search import Engine  # noqa: E402
+
+_engine = None
+_engine_lock = threading.Lock()
+SHOPPER_ID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
+
+
+def engine() -> Engine:
+    """Built on first use. No model client is attached: parsing is the deterministic parser and the
+    vision check is off until spending is approved."""
+    global _engine
+    with _engine_lock:
+        if _engine is None:
+            if not Path(DB).exists() and DEFAULT_CSV.exists():
+                catalog.load_catalog(DEFAULT_CSV, DB, str(ROOT / "data/images"))
+            _engine = Engine(DB)
+        return _engine
+
+
+class SearchIn(BaseModel):
+    text: str
+    shopper_id: str | None = None
+    face_shape: str | None = None
+    size: str | None = None
+    rx: dict | None = None
+
+
+class FeedbackIn(BaseModel):
+    run_id: str
+    product_id: str
+    kind: str
+    note: str | None = ""
+    shopper_id: str | None = None
+
+
+def _shopper(v):
+    if v is not None and not SHOPPER_ID.match(v):
+        raise HTTPException(422, "bad shopper_id")
+    return v
+
+
+@app.get("/", response_class=HTMLResponse)
+def home():
+    return (ROOT / "app/static/index.html").read_text()
+
+
+@app.post("/api/search")
+def api_search(q: SearchIn):
+    text = q.text.strip()
+    if not text or len(text) > 500:
+        raise HTTPException(422, "text must be 1 to 500 characters")
+    if q.size is not None and q.size not in ("small", "medium", "large"):
+        raise HTTPException(422, "size must be small, medium or large")
+    if q.face_shape is not None and q.face_shape.lower() not in ("round", "square", "oval", "heart", "oblong"):
+        raise HTTPException(422, "bad face_shape")
+    return engine().search(text, _shopper(q.shopper_id), q.face_shape, q.size, q.rx)
+
+
+@app.post("/api/feedback")
+def api_feedback(f: FeedbackIn):
+    if f.kind not in ("like", "reject", "wrong"):
+        raise HTTPException(422, "kind must be like, reject or wrong")
+    e = engine()
+    if f.product_id not in e.index.pos:
+        raise HTTPException(404, "unknown product")
+    return e.feedback(f.run_id, f.product_id, f.kind, (f.note or "")[:500], _shopper(f.shopper_id))
+
+
+@app.get("/api/trace/{run_id}")
+def api_trace(run_id: str):
+    import sqlite3
+    con = sqlite3.connect(DB, timeout=30)
+    try:
+        run = _trace.get_run(con, run_id)
+    finally:
+        con.close()
+    if not run["steps"] and not run["model_calls"]:
+        raise HTTPException(404, "no such run")
+    return run
+
+
+@app.get("/api/customers/{cid}")
+def api_customer(cid: str):
+    c = engine().customer(cid)
+    if not c:
+        raise HTTPException(404, "no such customer")
+    return c
+
+
+@app.get("/photo/{product_id}/{view}")
+def photo(product_id: str, view: str):
+    e = engine()
+    if view not in ("front", "side") or product_id not in e.index.pos:
+        raise HTTPException(404)
+    p = e.index.rows[e.index.pos[product_id]].get(f"{view}_path")
+    if not p or not Path(p).is_file():
+        raise HTTPException(404)
+    return FileResponse(p)
+
+
+try:  # the ops page is built separately; mount it when it is there
+    from app.ops import router as _ops_router
+    app.include_router(_ops_router)
+except Exception as _e:  # noqa: BLE001
+    print("ops router not mounted:", type(_e).__name__)

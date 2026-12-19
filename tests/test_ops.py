@@ -200,3 +200,21 @@ def test_signed_out_state_and_job_status_are_redacted(client):
     r = TestClient(client.app)
     r.cookies.set(ops.COOKIE, ops.make_session(ttl=60))
     assert r.get("/ops/api/state").json()["queue"]  # signed in sees the queue
+
+
+def test_publish_is_one_transaction_and_rechecks_state(tmp_path):
+    db = build_db(tmp_path)
+    con = sqlite3.connect(db)
+    fix = actions._fix(con, 1)
+    assert fix["status"] == "queued"
+    con.execute("ALTER TABLE regression_cases RENAME TO rc_gone")  # make the last write of the publish fail
+    con.commit()
+    with pytest.raises(sqlite3.Error):
+        actions._publish(con, fix, "t")
+    assert actions._fix(con, 1)["status"] == "queued"  # status rolled back
+    assert con.execute("SELECT COUNT(*) FROM edges WHERE rel='corrected_to'").fetchone()[0] == 0  # and so were the edges
+    con.execute("ALTER TABLE rc_gone RENAME TO regression_cases")
+    con.commit()
+    assert actions._publish(con, fix, "t") is True
+    assert actions._publish(con, fix, "t") is False  # already published: not applied twice
+    assert con.execute("SELECT COUNT(*) FROM edges WHERE rel='corrected_to'").fetchone()[0] == 1

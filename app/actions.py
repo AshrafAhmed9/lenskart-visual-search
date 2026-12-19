@@ -259,14 +259,14 @@ def staging_copy(con):
     return dst
 
 
-def _edges_for(con, fix, source):
+def _edges_for(con, fix, source, commit=True):
     """Write the corrected_to edge(s) for a fix; a shape fix with weights also stores its blend."""
     ids = [graph.add_edge(con, "frame:" + fix["product_id"], "corrected_to",
-                          graph.trait_node(fix["field"], fix["new_value"]), 1.0, source)]
+                          graph.trait_node(fix["field"], fix["new_value"]), 1.0, source, commit)]
     w = _l(fix.get("weights")) if fix.get("weights") else None
     if fix["field"] == "shape" and w and len(w) >= 2:
         ids.append(graph.add_edge(con, "frame:" + fix["product_id"], "corrected_to",
-                                  graph.trait_node("shape_blend", graph.encode_blend(w)), 1.0, source))
+                                  graph.trait_node("shape_blend", graph.encode_blend(w)), 1.0, source, commit))
     return ids
 
 
@@ -285,15 +285,29 @@ def stage_and_check(con, fix, source):
 
 
 def _publish(con, fix, source):
-    ids = _edges_for(con, fix, "fix:%s" % fix["id"])
-    con.execute("UPDATE fixes SET status='published', edge_id=?, edge_ids=? WHERE id=?", (ids[0], _j(ids), fix["id"]))
-    con.execute("INSERT INTO regression_cases (ts,product_id,field,expected,fix_id,source) VALUES (?,?,?,?,?,?)",
-                (time.time(), fix["product_id"], fix["field"], fix["new_value"], fix["id"], source))
+    """Edges, fix status and regression case in one transaction. The fix's state is rechecked first, so a fix
+    that was published, rejected, blocked or rolled back in the meantime is not applied again. -> True if published."""
     con.commit()
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        row = con.execute("SELECT status FROM fixes WHERE id=?", (fix["id"],)).fetchone()
+        if not row or row[0] in ("published", "rejected", "blocked", "rolled_back"):
+            con.rollback()
+            return False
+        ids = _edges_for(con, fix, "fix:%s" % fix["id"], commit=False)
+        con.execute("UPDATE fixes SET status='published', edge_id=?, edge_ids=? WHERE id=?",
+                    (ids[0], _j(ids), fix["id"]))
+        con.execute("INSERT INTO regression_cases (ts,product_id,field,expected,fix_id,source) VALUES (?,?,?,?,?,?)",
+                    (time.time(), fix["product_id"], fix["field"], fix["new_value"], fix["id"], source))
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
     try:
         checks.activate_passing(con, fix["product_id"], fix["id"])
     except Exception:
         pass  # opening a case up must never undo a publish
+    return True
 
 
 def _fix(con, fid):
@@ -414,7 +428,9 @@ def _stage_publish(con, role, payload, run_id, fid, reasons, source, t0, auto):
         con.commit()
         r = {"decision": "deny", "tier": 2, "reasons": reasons + ["staging regression: %s now fail" % ", ".join(bad[:3])]}
         return audit(con, run_id, role, "propose_fix" if auto else "publish_fix", payload, r, "blocked_by_staging", fid, t0)
-    _publish(con, fix, source)
+    if not _publish(con, fix, source):
+        r = {"decision": "deny", "tier": 2, "reasons": reasons + ["the fix changed state while it was being checked"]}
+        return audit(con, run_id, role, "propose_fix" if auto else "publish_fix", payload, r, "denied", fid, t0)
     r = {"decision": "allow", "tier": 1 if auto else 2, "reasons": reasons + ["staging regression passed, published"]}
     return audit(con, run_id, role, "propose_fix" if auto else "publish_fix", payload, r, "published", fid, t0)
 

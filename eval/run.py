@@ -172,7 +172,8 @@ def build_judging_list(db, products, queries, out_dir, seed=20261219):
             rk[name] = [] if r.no_match else list(r.ids[:TOP_K])
             for pid in rk[name]:
                 got.setdefault(pid, []).append(name)
-        ids = sorted(got)
+        have_photo = {p["product_id"] for p in products if p.get("front_path") and p.get("side_path")}
+        ids = sorted(x for x in got if x in have_photo)  # a judge can only judge what has photos
         rng.shuffle(ids)
         pool.append({"query_id": q["id"], "query": q["text"], "frames": ids})
         key[q["id"]] = {"systems": {pid: got[pid] for pid in ids}, "ranked": rk}

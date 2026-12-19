@@ -56,11 +56,12 @@ def split_trait(node):
     return name, value
 
 
-def add_edge(con, src, rel, dst, weight=1.0, source="") -> int:
+def add_edge(con, src, rel, dst, weight=1.0, source="", commit=True) -> int:
     init(con)
     cur = con.execute("INSERT INTO edges (src,rel,dst,weight,source,active,ts) VALUES (?,?,?,?,?,1,?)",
                       (src, rel, dst, weight, source, time.time()))
-    con.commit()
+    if commit:
+        con.commit()
     return cur.lastrowid
 
 

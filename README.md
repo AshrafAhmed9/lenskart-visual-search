@@ -15,7 +15,7 @@ APP_DB=data/app.db uv run uvicorn app.main:app --port 8000
 
 Open http://127.0.0.1:8000. The ingest command fetches photos, loads and cleans the catalogue, tags every frame from its photos, and builds the index. It is resumable: run it again after a failure and finished frames are skipped. Add `--no-tag` to load the catalogue without any model calls. Tagging uses Amazon Bedrock through an AWS profile named by `AWS_PROFILE_NAME` (see `.env.example`) and stops at a spend cap (`--cap`, default $2). The cap is checked against logged spend before each call, so parallel workers can overshoot it slightly.
 
-Other pages: `/ops` for the reviewer queue (set `REVIEWER_PIN` to sign in), `/label` for hand labelling, `/judge` for blind judging of search results. Tests: `uv run pytest -q`.
+Other pages: `/economics` for the cost calculator, `/ops` for the reviewer queue (set `REVIEWER_PIN` to sign in), `/label` for hand labelling, `/judge` for blind judging of search results. Tests: `uv run pytest -q`.
 
 ## How it works
 
@@ -48,7 +48,7 @@ All from 755 frames with a front photo, tagged by Claude Haiku 5.5 on Bedrock.
   | shape blend | 7/37 |
 
 - Catalogue colour against the same labels is worse than the photo: 10/40 on test, against 23/39 for the photo tags.
-- One real repair on a copy of the database, real tagger and guard: "translucent red cat eye frames" went from 0 matching frames to 2. 4 fixes published, 3 queued, $0.011, 22 seconds. The failure was made on purpose: the demo reset deletes the photo tags of the frames that match, so this shows recovering from lost metadata, not a dead end the shop hit by itself. The untouched tagged database already returns 5 exact results for that query.
+- One real repair on a copy of the database, real tagger and guard: "translucent red cat eye frames" went from 0 matching frames to 2. 4 fixes published, 3 queued, $0.011, 22 seconds. This is a fault-injection test, not a dead end the shop hit by itself: the demo reset deletes the photo tags of the frames that match, so it shows recovering from lost metadata. The untouched tagged database already returns 5 exact results for that query.
 - Blind judging of search results, 13 look and style queries, top 5 per system, each frame judged yes, no or unsure from its photos (newest answer wins). There is one judge, the builder, who didn't know which system returned a frame. The three systems are ours, a catalogue filter and a keyword search. Precision is shown two ways: over the frames a system returned, and over all 65 top-5 slots (13 queries x 5), so a system that returns less isn't rewarded for it.
 
   | system | success (4+ of top 5 judged yes) | yes / returned frames | yes / all 65 slots | returned nothing |
@@ -65,7 +65,11 @@ All from 755 frames with a front photo, tagged by Claude Haiku 5.5 on Bedrock.
 
 ## Unit economics
 
-Tagging costs $0.00138 a frame (measured: $1.04 over 755 frames), so about $14 for 10,000 frames. A search costs $0 in model calls with the deterministic parser. A dead-end repair cost about $0.011 for 6 candidate frames. I haven't measured anything at catalogue scale beyond these numbers.
+Tagging costs $0.00138 a frame (measured: $1.04 over 755 frames), so about $14 for 10,000 frames. There are no model calls per text search with the deterministic parser. A dead-end repair cost about $0.011 for 6 candidate frames.
+
+Speed, on one Mac with a synthetic 10,000-frame catalogue (copies of the 755 real frames with perturbed tags), tracing on: p50 16.9 ms and p95 30.7 ms for one client. Through the in-process HTTP app, throughput was 52.6 requests/s with 1 client and 31.9 with 32, with p99 up to 4.6 s at 32 clients and no errors. One process queues; I haven't measured more than one. `uv run python -m eval.benchmark` reproduces it.
+
+What it would cost per month depends on assumptions I can't measure (search volume, repair rate, order margin). `/economics` is a calculator with the measured numbers filled in and the rest editable; see `docs/economics.md`.
 
 ## Limits
 

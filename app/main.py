@@ -67,6 +67,11 @@ def label_page():
     return (ROOT / "app/static/label.html").read_text()
 
 
+@app.get("/economics", response_class=HTMLResponse)
+def economics_page():
+    return (ROOT / "app/static/economics.html").read_text()
+
+
 @app.get("/api/items")
 def items():
     labels = read_labels()

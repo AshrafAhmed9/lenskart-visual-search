@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Unit economics</title><link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box}
+body{font:15px/1.4 system-ui,sans-serif;margin:0;background:#f6f6f4;color:#1c1c1c}
+header{padding:10px 16px;background:#fff;border-bottom:1px solid #ddd}
+h1{font-size:17px;margin:0} h2{font-size:16px;margin:22px 0 4px}
+main{padding:0 16px 40px;max-width:900px;margin:auto}
+p.help{margin:4px 0 8px;color:#555;font-size:14px}
+table{border-collapse:collapse;width:100%;background:#fff} td,th{border:1px solid #e3e3e3;padding:6px 8px;text-align:left;font-size:14px;vertical-align:middle}
+td.n{text-align:right;white-space:nowrap}
+input{font:inherit;padding:5px;width:110px;text-align:right}
+.tag{font-size:12px;font-weight:600;padding:1px 8px;border-radius:10px;white-space:nowrap}
+.m{background:#dff0e5;color:#14502a} .a{background:#fde8c8;color:#7a4300}
+.big{font-size:18px;font-weight:600}
+@media(max-width:600px){main{padding:0 10px 40px}input{width:90px}}
+</style></head><body>
+<header><h1>Unit economics</h1></header>
+<main>
+<p class="help">Green rows are measured on this repository's catalogue and one Mac (see docs/economics.md). Orange rows are assumptions: change them. The 100M-search scenario is arithmetic, not a scale test or forecast. Conversion was never measured.</p>
+
+<h2>Measured inputs</h2>
+<table id="meas"></table>
+
+<h2>Assumptions (editable)</h2>
+<table id="asm"></table>
+
+<h2>Result per month</h2>
+<table id="out"></table>
+<p class="help" id="notes"></p>
+</main>
+<script>
+const M = [ // measured, from the benchmark run and the cost log
+ ["tag","Tagging cost per frame (USD)",0.00138,"$1.042 over 755 frames, 1,464 model calls"],
+ ["rep","Cost per repaired dead end (USD)",0.011,"one real repair: 6 frames tagged plus 4 guard calls"],
+ ["lat","Search latency, p50 (ms)",17.2,"10,000 synthetic frames, tracing on, 1 client, in-process"],
+ ["rps","Throughput of one process (requests/s)",52.6,"same run; it fell to 31.9 at 32 clients (see benchmark)"],
+ ["dead","Dead-end share of searches",0.23,"3 of 13 blind-judged queries, so very rough"]
+];
+const A = [ // assumptions
+ ["searches","Searches per month",1000000,"assumption"],
+ ["peak","Peak factor (peak rate / average rate)",5,"assumption"],
+ ["inc","Repair incidence (share of searches that start a repair)",0.02,"assumption"],
+ ["dedup","Dedup rate (repairs that reuse an earlier fix for the same cause)",0.9,"assumption"],
+ ["frames","New frames tagged per month",1000,"assumption"],
+ ["t2","Tier-2 (human review) items per new repair",0.43,"assumption; 3 of 7 fixes were queued in the one real repair"],
+ ["mins","Reviewer minutes per tier-2 item",5,"assumption"],
+ ["hr","Reviewer cost per hour (INR)",300,"assumption"],
+ ["infra","Infra cost per month (USD)",200,"assumption, not measured"],
+ ["fx","INR per USD",85,"assumption"],
+ ["margin","Contribution margin per order (INR)",300,"assumption"]
+ , ["repairShare","Share of dead ends a repair actually resolves",0.5,"assumption"]
+ , ["lift","Incremental conversion on a resolved dead end",0.01,"assumption"]
+];
+const v = {};
+function row(k,label,val,src,edit){
+  const cls = edit ? "a" : "m", t = edit ? "assumption" : "measured";
+  return `<tr><td>${label}</td><td class="n">${edit?`<input id="${k}" type="number" step="any" value="${val}">`:val}</td><td><span class="tag ${cls}">${t}</span> <small>${src}</small></td></tr>`;
+}
+document.getElementById("meas").innerHTML = M.map(r=>row(...r,false)).join("");
+document.getElementById("asm").innerHTML = A.map(r=>row(...r,true)).join("");
+M.forEach(r=>v[r[0]]=r[2]);
+const f = (x,d=0)=>x.toLocaleString("en-IN",{maximumFractionDigits:d,minimumFractionDigits:d});
+function calc(){
+  A.forEach(r=>v[r[0]]=parseFloat(document.getElementById(r[0]).value)||0);
+  const repairs = v.searches*v.inc*(1-v.dedup);
+  const tagSpend = v.frames*v.tag, repSpend = repairs*v.rep, model = tagSpend+repSpend;
+  const busyH = v.searches*v.lat/3600000;
+  const avgRps = v.searches/(30*86400), peakRps = avgRps*v.peak;
+  const procs = Math.max(1,Math.ceil(peakRps/v.rps));
+  const provH = procs*730;
+  const revH = repairs*v.t2*v.mins/60, rev = revH*v.hr/v.fx;
+  const total = model+rev+v.infra, totalInr = total*v.fx;
+  const orders = v.margin>0 ? totalInr/v.margin : NaN;
+  const deadEnds = v.searches*v.dead, recovered = deadEnds*v.repairShare;
+  const incrementalOrders = recovered*v.lift, benefitInr = incrementalOrders*v.margin;
+  const netInr = benefitInr-totalInr*v.fx;
+  const R = [
+   ["Repairs per month (new causes)",f(repairs)],
+   ["Monthly model spend",`$${f(model,2)} (tagging $${f(tagSpend,2)}, repairs $${f(repSpend,2)}); text search adds $0`],
+   ["Compute: busy hours",`${f(busyH,2)} h of search work`],
+   ["Compute: peak rate / processes needed",`${f(peakRps,1)} req/s, ${procs} process${procs>1?"es":""} (${f(provH)} provisioned hours)`],
+   ["Reviewer time and cost",`${f(revH,1)} h, $${f(rev,2)}`],
+   ["Total monthly cost (model + reviewer + infra)",`$${f(total,2)} (INR ${f(totalInr)})`],
+   ["Incremental orders per month to break even",`<span class="big">${isFinite(orders)?f(Math.ceil(orders)):"set a margin"}</span>`],
+   ["Illustrative resolved dead ends / incremental orders",`${f(recovered)} / ${f(incrementalOrders)}`],
+   ["Illustrative net contribution after monthly costs",`INR ${f(netInr)} (before tax; assumptions only)`]
+  ];
+  document.getElementById("out").innerHTML = R.map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join("");
+  document.getElementById("notes").textContent = "Busy hours is search time only. Processes needed assumes the single-client throughput holds, which the concurrency run did not show: throughput fell as clients rose, so treat the process count as a floor. The 100M-search calculation does not prove capacity or conversion impact. The model spend ignores the vision check, which is off by default.";
+}
+document.querySelectorAll("#asm input").forEach(i=>i.addEventListener("input",calc));
+calc();
+</script></body></html>

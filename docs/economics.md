@@ -1,25 +1,41 @@
 # Latency, unit economics and impact
 
-Measured numbers come from `uv run python -m eval.benchmark --db data/app_tagged.db` (run 2026-12-19, 755 tagged frames, one Mac, CPU only, JSON in `data/runs/benchmark-20261219-130604.json`). Anything marked assumption is not measured.
+Measured numbers come from `uv run python -m eval.benchmark --db data/app_tagged.db` (run 2026-12-19, 755 tagged frames, one Mac, CPU only, JSON in `data/runs/benchmark-20261219-131858.json`). Anything marked assumption is not measured. The calculator at `/economics` (`app/static/economics.html`) uses these numbers; its other inputs are labelled assumptions and are editable.
 
 ## Latency (measured)
 
 | measure | n | failures | p50 ms | p95 ms | p99 ms |
 |---|---|---|---|---|---|
-| cold start (Engine build + first search) | 5 | 0 | 29.2 | 32.8 | 32.8 |
-| warm text search, tracing on | 145 | 0 | 2.55 | 3.25 | 3.70 |
-| warm text search, tracing off | 145 | 0 | 1.63 | 1.82 | 2.02 |
-| photo search, cached frame embeddings | 20 | 0 | 21.4 | 24.6 | 28.0 |
-| HTTP round trip, TestClient POST /api/search | 145 | 0 | 4.02 | 5.50 | 6.59 |
-| SYNTHETIC 10,000 frames, tracing off | 200 | 0 | 11.98 | 14.28 | 18.34 |
+| cold start (Engine build + first search) | 5 | 0 | 44.7 | 55.0 | 56.3 |
+| warm text search, tracing on | 145 | 0 | 4.46 | 8.35 | 20.1 |
+| warm text search, tracing off | 145 | 0 | 2.00 | 2.73 | 4.73 |
+| photo search, cached frame embeddings | 20 | 0 | 22.8 | 34.6 | 44.3 |
+| HTTP round trip, TestClient POST /api/search | 145 | 0 | 6.19 | 11.9 | 17.7 |
+| SYNTHETIC 10,000 frames, tracing off | 200 | 0 | 15.1 | 21.8 | 29.5 |
+| SYNTHETIC 10,000 frames, tracing on | 200 | 0 | 16.9 | 30.7 | 34.4 |
+
+The machine was busier on this run than on the earlier one (which showed 1.63 ms warm and 11.98 ms at 10,000 frames, tracing off), so absolute numbers moved by about 20% to 70%. Read the table as an order of magnitude.
+
+## Concurrency (measured)
+
+POST /api/search through the in-process ASGI app on the 10,000-frame synthetic catalogue, tracing on, 400 requests per level, N clients each sending the next request as soon as the last returns. No network, one Python process.
+
+| clients | requests/s | p50 ms | p95 ms | p99 ms | errors |
+|---|---|---|---|---|---|
+| 1 | 52.6 | 17.2 | 30.1 | 33.7 | 0 |
+| 4 | 38.1 | 66.3 | 315 | 639 | 0 |
+| 16 | 35.1 | 206 | 1,677 | 2,939 | 0 |
+| 32 | 31.9 | 508 | 3,195 | 4,595 | 0 |
+
+Throughput does not rise with clients, it falls, and tail latency grows with the queue. One process does about 30 to 50 searches a second here, and the extra clients only wait. This is a single-process, GIL-bound measurement, so scaling out means more processes, which I have not measured.
 
 Notes on what these do and don't show:
 
 - Text searches are the 29 queries in `eval/queries.jsonl`, 5 rounds each. Photo searches use 20 catalogue side photos; the p50 includes embedding the photo with the local CLIP model.
 - The 10,000-frame run is synthetic. It copies the 755 real frames under new ids, changes about a third of each copy's tags to another value seen for that trait and jitters the price, so it tests scale and not search quality. The index build for it took 0.4 s.
-- Tracing costs about 0.9 ms per search (2.55 - 1.63 at p50).
+- Tracing costs about 2.5 ms per search at p50 on 755 frames (4.46 - 2.00) and about 1.8 ms at 10,000 (16.9 - 15.1).
 - TestClient runs in process, so the HTTP figure has no network. The cold start is an in-process rebuild, not a fresh interpreter.
-- Search is O(frames): 755 frames is 1.63 ms and 10,000 is 11.98 ms (tracing off), about 7x for 13x the frames.
+- Search is O(frames): 755 frames is 2.00 ms and 10,000 is 15.1 ms (tracing off), about 7.5x for 13x the frames.
 
 ## Indexing (one-off per new frame)
 
@@ -33,8 +49,8 @@ Existing frames are not paid for again. The cost is per new frame.
 
 ## Per search
 
-- Model cost: $0. The deterministic parser handles the query, and the vision check is off by default.
-- CPU time: 1.6 to 2.6 ms at p50 on 755 frames, 12 ms at p50 on 10,000 synthetic frames (table above).
+- Model calls: none per text search. The deterministic parser handles the query, and the vision check is off by default.
+- CPU time: 2.0 to 4.5 ms at p50 on 755 frames, 15 to 17 ms at p50 on 10,000 synthetic frames (table above).
 
 ## Per repaired dead end
 
@@ -44,33 +60,20 @@ About $0.011 measured: 6 frames tagged plus 4 guard calls.
 
 The guard split is derived from the two measured totals and is not itself a separate measurement.
 
-## Lenskart impact (arithmetic on assumptions, not a measurement)
+## Lenskart impact (calculator, not a measurement)
 
-We did not measure conversion. We have no purchase data tied to searches. The only measured inputs are the dead-end rate in blind judging, 3 of 13 queries (23%, and n=13 is tiny, so treat it as roughly 10% to 45%), and the costs above. Everything else is an assumption.
+We did not measure conversion. We have no purchase data tied to searches. The only measured inputs are the dead-end rate in blind judging, 3 of 13 queries (23%, and n=13 is tiny, so treat it as roughly 10% to 45%), and the costs and latency above. Everything else is an assumption.
 
-    D = S x d        searches per day that dead-end
-    value per day = D x r x c x AOV
+The calculator at `/economics` turns them into monthly model spend, compute hours, reviewer cost and the incremental orders needed to break even. Searches a month, peak factor, repair incidence, dedup rate, margin per order, infra cost and reviewer time are all editable. I am not quoting a rupee-a-day value here, because it would only repeat whatever assumptions were typed in.
 
-- S: searches per day (assumption)
-- d: dead-end share = 3/13 = 0.23 (measured, n=13)
-- r: share of dead ends that repair actually fixes (assumption)
-- c: conversion lift on a repaired search, absolute (assumption)
-- AOV: average order value, assumed Rs 1,500 (the catalogue's mean frame price is Rs 1,631 and the median Rs 800, both measured, but order value is not)
+### Illustrative 100M searches per month
 
-Value per day in Rs, with S = 10,000, so D = 2,308:
+This is an explicit scenario, not a forecast or capacity claim. It uses the observed 3/13 dead-end share as a rough input, and assumes 100M monthly searches, 2% start a repair, 90% deduplicate, 50% of dead ends are resolved, 1% incremental conversion on resolved dead ends, 1,000 new frames tagged, 5 minutes of review for 43% of new repairs, INR 300 contribution margin per order, INR 85/USD and $200 monthly infrastructure. These assumptions produce 200,000 new repairs, about 11.5M resolved dead ends, and 115,000 incremental orders. Estimated monthly model, review and infrastructure cost is about $27.5k (roughly INR 2.34M), requiring about 7,800 incremental orders to break even. The arithmetic leaves roughly INR 32M after those costs under the assumed conversion lift. None of search volume, repair yield, conversion lift, infrastructure cost or the resulting P&L impact is measured. The benchmark covers a synthetic 10,000-frame catalogue on one process; the 100M scenario does not show that this service can handle the traffic.
 
-| r \ c | 0.5% | 1% | 2% |
-|---|---|---|---|
-| 25% | 4,327 | 8,654 | 17,308 |
-| 50% | 8,654 | 17,308 | 34,615 |
-| 75% | 12,981 | 25,962 | 51,923 |
-
-Example: 2,308 x 0.5 x 0.01 x 1,500 = Rs 17,308 a day. The value scales linearly with S: 1,000 searches a day gives a tenth of each cell, 100,000 gives ten times.
-
-Cost side, worst case: if every dead-end search needed its own repair, 2,308 x $0.011 = $25.4 a day. Repairs are per distinct cause, not per search, so the real cost is lower, and the index cost is one-off. At an assumed Rs 85 per dollar, $25.4 is about Rs 2,150, below every cell in the table. This is an argument about order of magnitude, not a forecast.
+Repairs are per distinct cause, not per search, which is why the dedup rate is an input. The index cost is one-off per new frame.
 
 ## Model routing actually done
 
 - Tagging: Haiku 5.5 chosen over Nova Lite after comparing both on 20 frames for accuracy.
 - Guard: Nova Pro, a different provider's model from the tagger, so the checker does not share the tagger's blind spots.
-- Query parsing: the deterministic parser stays, and no model is called. It scored 28/28 on the parser check against 20/28 for Nova Lite, and it costs $0 and runs inside the 1.6 ms search.
+- Query parsing: the deterministic parser stays, and no model is called. It scored 28/28 on the parser check against 20/28 for Nova Lite, and it makes no model call and runs inside the 2 ms search.

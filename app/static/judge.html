@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Judge frames</title>
+<style>
+body{font:16px/1.4 system-ui,sans-serif;margin:0;background:#fafafa;color:#111}
+header{display:flex;justify-content:space-between;align-items:center;padding:10px 16px;background:#fff;border-bottom:1px solid #ddd}
+main{max-width:1000px;margin:0 auto;padding:16px}
+.q{font-size:22px;margin:8px 0 14px}
+.q small{display:block;font-size:14px;color:#555;font-weight:400}
+.pics{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.pics div{background:#fff;border:1px solid #ddd;padding:6px;text-align:center}
+.pics img{max-width:100%;max-height:380px;object-fit:contain}
+.btns{display:flex;gap:12px;margin:16px 0}
+button{font:inherit;padding:12px 22px;border:1px solid #888;background:#fff;border-radius:6px;cursor:pointer}
+button.sel{background:#111;color:#fff}
+.hint{color:#555;font-size:14px}
+</style></head><body>
+<header><b>Does this frame match the request?</b><span id="prog"></span></header>
+<main>
+<div class="q" id="q"></div>
+<div class="pics"><div><img id="f" alt="front photo"><br><small>front</small></div><div><img id="s" alt="side photo"><br><small>side</small></div></div>
+<div class="btns"><button data-a="y" id="by">Yes (y)</button><button data-a="n" id="bn">No (n)</button><button data-a="u" id="bu">Unsure (u)</button><button id="bb">Back (b)</button></div>
+<p class="hint">Judge only what you see in the photos. Keys: y, n, u answer and move on. b goes back. Answers save as you go.</p>
+<div id="end" class="q" hidden>All done. Thank you.</div>
+</main>
+<script>
+let items=[],i=0;
+const $=id=>document.getElementById(id);
+function show(){
+  const done=items.filter(x=>x.answer).length;
+  $("prog").textContent=`${done} of ${items.length} judged`;
+  if(i>=items.length){$("end").hidden=false;$("q").textContent="";$("f").removeAttribute("src");$("s").removeAttribute("src");return}
+  const it=items[i];$("end").hidden=true;
+  $("q").innerHTML=`"${it.query.replace(/</g,"&lt;")}"<small>Frame ${i+1} of ${items.length}</small>`;
+  $("f").src=`/photo/${it.product_id}/front`;$("s").src=`/photo/${it.product_id}/side`;
+  for(const a of["y","n","u"])$("b"+a).className=it.answer===a?"sel":"";
+}
+async function answer(a){
+  if(i>=items.length)return;const it=items[i];it.answer=a;
+  await fetch("/api/judge",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({query_id:it.query_id,product_id:it.product_id,answer:a})});
+  i++;show();
+}
+document.addEventListener("keydown",e=>{
+  if(e.key==="y"||e.key==="n"||e.key==="u")answer(e.key);
+  else if(e.key==="b"&&i>0){i--;show()}
+});
+for(const b of document.querySelectorAll("[data-a]"))b.onclick=()=>answer(b.dataset.a);
+$("bb").onclick=()=>{if(i>0){i--;show()}};
+fetch("/api/judge/items").then(r=>r.json()).then(d=>{items=d.items;i=Math.max(0,items.findIndex(x=>!x.answer));if(i<0)i=0;if(items.every(x=>x.answer))i=items.length;show()});
+</script></body></html>

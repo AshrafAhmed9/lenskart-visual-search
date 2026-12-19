@@ -246,6 +246,8 @@ def photo(product_id: str, view: str):
     return FileResponse(p)
 
 
+from app.judge import router as _judge_router
+app.include_router(_judge_router)
 try:  # the ops page is built separately; mount it when it is there
     from app.ops import router as _ops_router
     app.include_router(_ops_router)

@@ -162,19 +162,20 @@ def build_judging_list(db, products, queries, out_dir, seed=20261219):
     systems = {"keyword": SYSTEMS["keyword"](products), "filter": SYSTEMS["filter"](products),
                "ours": OursSearch(db)}
     rng = random.Random(seed)
-    pool, key = [], {}
+    pool, key, ranks = [], {}, {}
     for q in queries:
         if q["category"] not in VISUAL:
             continue
-        got = {}
+        got, rk = {}, {}
         for name, sysm in systems.items():
             r = sysm.search(q["text"])
-            for pid in ([] if r.no_match else r.ids[:TOP_K]):
+            rk[name] = [] if r.no_match else list(r.ids[:TOP_K])
+            for pid in rk[name]:
                 got.setdefault(pid, []).append(name)
         ids = sorted(got)
         rng.shuffle(ids)
         pool.append({"query_id": q["id"], "query": q["text"], "frames": ids})
-        key[q["id"]] = {pid: got[pid] for pid in ids}
+        key[q["id"]] = {"systems": {pid: got[pid] for pid in ids}, "ranked": rk}
     Path(out_dir).mkdir(parents=True, exist_ok=True)
     (Path(out_dir) / "pool.json").write_text(json.dumps(pool, indent=1))
     (Path(out_dir) / "pool.key.json").write_text(json.dumps(key, indent=1))

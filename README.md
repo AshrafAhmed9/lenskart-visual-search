@@ -49,17 +49,17 @@ All from 755 frames with a front photo, tagged by Claude Haiku 5.5 on Bedrock.
 
 - Catalogue colour against the same labels is worse than the photo: 10/40 on test, against 23/39 for the photo tags.
 - One real repair on a copy of the database, real tagger and guard: "translucent red cat eye frames" went from 0 matching frames to 2. 4 fixes published, 3 queued, $0.011, 22 seconds. This is a fault-injection test, not a dead end the shop hit by itself: the demo reset deletes the photo tags of the frames that match, so it shows recovering from lost metadata. The untouched tagged database already returns 5 exact results for that query.
-- Blind judging of search results, 13 look and style queries, top 5 per system, each frame judged yes, no or unsure from its photos (newest answer wins). There is one judge, the builder, who didn't know which system returned a frame. The three systems are ours, a catalogue filter and a keyword search. Precision is shown two ways: over the frames a system returned, and over all 65 top-5 slots (13 queries x 5), so a system that returns less isn't rewarded for it.
+- Blind judging of search results, 13 look and style queries, top 5 per system. The second round added 12 new query-frame pairs; all 12 were judged. Across both rounds, `eval.judged` scores the merged key and newest answer per query-frame pair. One judge (the builder) judged from photos without seeing which system returned a frame. Precision is shown over each system's returned frames and over all 65 possible slots (13 queries x 5), so returning fewer frames does not improve the all-slots score.
 
   | system | success (4+ of top 5 judged yes) | yes / returned frames | yes / all 65 slots | returned nothing |
   |---|---|---|---|---|
-  | ours | 8/13 | 40/42 | 40/65 | 3/13 |
+  | ours | 11/13 | 53/55 | 53/65 | 2/13 |
   | filter | 4/13 | 29/45 | 29/65 | 4/13 |
   | keyword | 5/13 | 35/54 | 35/65 | 2/13 |
 
-  13 queries can't separate the systems on success, and I'm not claiming a significance test: the 113 judged query-frame pairs overlap (94 distinct frames), so they aren't independent. No answer was "unsure". Three frames (1 filter, 2 keyword) were left unjudged because the catalogue has no photos for that product.
+The sample is small, and query-frame pairs overlap, so these scores are descriptive rather than a significance test. There were no "unsure" answers. One filter frame and two keyword frames were unjudged because the catalogue has no photos for them. The 12 new pairs had no missing judgments.
 
-  Split by query type, the picture is different. Style queries (4): ours 4/4, keyword 0/4, filter 0/4. Visual-metadata queries (9: transparency, pastel, hybrid shapes): ours 4/9, keyword 5/9, filter 4/9. Everything ours returned on those 9 queries was judged right (22 of 22 frames), but it fails tasks by returning too few results: hybrid shapes ("between round and square", "rounded rectangle", "cat eye that leans aviator") return nothing exact, and pastel returns one frame. Keyword also returned fewer empty results (2/13 against our 3/13). The whole success lead over keyword comes from the style queries.
+By query type, style queries (4) scored ours 4/4, keyword 0/4, and filter 0/4. Visual-metadata queries (9: transparency, pastel, hybrid shapes) scored ours 7/9, keyword 5/9, and filter 4/9. Ours had 35/35 judged yes frames on these visual queries; keyword and filter each had 29/45. Ours missed the four-yes success threshold on two visual queries. The overall success difference is based on 13 queries and one judge.
 - Parser: the deterministic parser got 28/28 expected conditions on 10 messy requests. Nova Lite got 20/28, taking about 1 second and $0.00007 a query. The deterministic parser stays the default.
 - Catalogue-scored eval on the tagged database: 14 of 16. The two misses are catalogue errors (a "gunmetal" round frame that is black, pink frames listed as "transparent"), found by looking at the photos.
 

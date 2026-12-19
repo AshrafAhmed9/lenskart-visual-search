@@ -375,16 +375,16 @@ class Store:
                                  (pid, image_hash)).fetchone()
         return r[0] > 0
 
-    def cache_get(self, h):
+    def cache_get(self, h, version=PROMPT_VERSION):
         with self.lock:
             r = self.con.execute("SELECT result FROM view_cache WHERE image_hash=? AND model=? AND version=?",
-                                 (h, MODEL, PROMPT_VERSION)).fetchone()
+                                 (h, MODEL, version)).fetchone()
         return json.loads(r[0]) if r else None
 
-    def cache_put(self, h, result):
+    def cache_put(self, h, result, version=PROMPT_VERSION):
         with self.lock:
             self.con.execute("INSERT OR REPLACE INTO view_cache VALUES (?,?,?,?,?)",
-                             (h, MODEL, PROMPT_VERSION, json.dumps(result), time.time()))
+                             (h, MODEL, version, json.dumps(result), time.time()))
             self.con.commit()
 
     def save_tags(self, pid, rows, image_hash):
@@ -417,7 +417,8 @@ def _read(path):
 def view_tags(store, llm, data: bytes, view: str, pid: str):
     """Blind call for one photo, cached by image hash. Returns (clean_view_or_None, error_or_None)."""
     h = _sha(data)
-    hit = store.cache_get(h)
+    ver = PROMPT_VERSION + ("-simulated" if getattr(llm, "simulated", False) else "")  # fake answers never serve a real run
+    hit = store.cache_get(h, ver)
     if hit is not None:
         return hit, None
     err = None
@@ -430,7 +431,7 @@ def view_tags(store, llm, data: bytes, view: str, pid: str):
             continue
         clean = validate_view(raw)
         if clean:
-            store.cache_put(h, clean)
+            store.cache_put(h, clean, ver)
             return clean, None
         err = "schema_mismatch"
     return None, err
@@ -454,6 +455,9 @@ def tag_frame(store, llm, prod):
         store.save_tags(pid, catalogue_fallback(prod), "none")
         return {"pid": pid, "status": "no_photos"}
     fh, sh = (_sha(fd) if fd else ""), (_sha(sd) if sd else "")
+    dup_side = bool(fd and sd and fh == sh)
+    if dup_side:  # the same photo twice is one view, not two agreeing views
+        sd, sh = None, ""
     image_hash = _sha(f"{PROMPT_VERSION}|{MODEL}|{fh}|{sh}".encode())
     if store.tagged(pid, image_hash):
         return {"pid": pid, "status": "skipped"}
@@ -478,6 +482,11 @@ def tag_frame(store, llm, prod):
             r["evidence"].setdefault("flag", ",".join(errors) or "single_photo")
     for r in rows.values():
         r["model"] = MODEL
+        r["evidence"]["image_hashes"] = {"front": fh[:16], "side": sh[:16]}
+        if dup_side:
+            r["evidence"]["flag"] = "side_photo_identical_to_front"
+        if getattr(llm, "simulated", False):
+            r["evidence"]["simulated"] = True
     store.save_tags(pid, rows, image_hash)
     both = bool(front and side)
     return {"pid": pid, "status": "ok", "both": both,

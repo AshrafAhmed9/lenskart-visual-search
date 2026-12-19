@@ -31,7 +31,7 @@ def make_db(tmp_path, frames):
         paths = []
         for v in ("front", "side"):
             p = tmp_path / f"{pid}_{v}.png"
-            Image.new("RGB", (24, 16), (250, 250, 250 - n)).save(p)
+            Image.new("RGB", (24, 16), (250, 250 - (v == "side") * 5, 250 - n)).save(p)  # front and side differ
             paths.append(str(p))
         c.execute("INSERT INTO products (product_id,name,color,colors,shape,rim,front_path,side_path,size_group,size) "
                   "VALUES (?,?,?,?,?,?,?,?,?,?)",
@@ -333,3 +333,31 @@ def test_zero_tagger_calls_keep_it_open_not_unmet_demand(tmp_path):
     out = run(db, v)
     assert v.calls == 0 and out["status"] == "still_open"
     assert "no candidate frame" in out["why"] or "could not be tagged" in out["why"]
+
+
+def test_identical_front_and_side_photo_is_one_view_and_never_tier_one(tmp_path):
+    db = make_db(tmp_path, [("D1", "Dup Pink", "pink", "round")])
+    same = (tmp_path / "D1_front.png").read_bytes()
+    (tmp_path / "D1_side.png").write_bytes(same)
+    v = Vision({"D1": view(colour="pink", pastel=0.9)})
+    store = __import__("app.tagging", fromlist=["x"]).Store(str(tmp_path / "t.db"))
+    from app import tagging
+    r = tagging.tag_frame(store, v, {"product_id": "D1", "front_path": str(tmp_path / "D1_front.png"),
+                                     "side_path": str(tmp_path / "D1_side.png")})
+    assert r["status"] == "ok" and v.calls == 1  # one model call, one view
+    ev = json.loads(store.con.execute("SELECT evidence FROM tags WHERE trait='colour'").fetchone()[0])
+    assert ev["flag"] == "side_photo_identical_to_front" and ev["side"] is None
+
+
+def test_simulated_views_never_serve_a_real_run_from_the_cache(tmp_path):
+    from app import tagging
+
+    class Fake(Vision):
+        simulated = True
+    data = b"\x89PNG-same-bytes"
+    store = tagging.Store(str(tmp_path / "c.db"))
+    fake = Fake({"X": view(colour="pink")})
+    tagging.view_tags(store, fake, data, "front", "X")
+    real = Vision({"X": view(colour="blue")})
+    clean, _ = tagging.view_tags(store, real, data, "front", "X")
+    assert real.calls == 1 and clean["colour"]["value"] == "blue"

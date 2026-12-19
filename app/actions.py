@@ -95,17 +95,22 @@ def server_evidence(con, pid, field, new):
                             % table, (pid, field)).fetchone()
             if r and r[3] != "catalogue":
                 break
-    out = {"signals": [], "agree": 0, "disagree": 0, "merged": None}
+    out = {"signals": [], "agree": 0, "disagree": 0, "merged": None, "simulated": False}
     if not r or r[3] == "catalogue":
         return out
     ev = _l(r[4]) or {}
+    out["simulated"] = bool(ev.get("simulated"))
     out["merged"] = {"value": r[0], "confidence": r[1], "needs_review": bool(r[2]), "rule": ev.get("rule")}
     if field == "shape":
         out["merged"]["weights"] = ev.get("merged_weights")
+    hashes, seen = ev.get("image_hashes") or {}, set()
     for name in ("front", "side"):
         v = ev.get(name)
         if not isinstance(v, dict):
             continue
+        if hashes.get(name) and hashes[name] in seen:
+            continue  # the same photo twice counts once
+        seen.add(hashes.get(name))
         conf = v.get("confidence") or 0
         if field == "shape":
             val = _top(v.get("weights"))

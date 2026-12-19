@@ -304,3 +304,31 @@ from app.alternatives import router as _alternatives_router
 app.include_router(_alternatives_router)
 from app.compare import router as _compare_router
 app.include_router(_compare_router)
+
+
+CURATED = [
+    {"title": "Fine metal", "query": "thin metal frames"},
+    {"title": "Clear & crystal", "query": "clear frames"},
+    {"title": "Cat eye", "query": "cat eye frames"},
+]
+
+
+@app.get("/api/browse")
+def api_browse():
+    """Fixed, trace-free browse cards; these are not shopper searches or demand signals."""
+    from app.compare import _trace_only_engine
+
+    deterministic = _trace_only_engine(engine())
+    items = []
+    for group in CURATED:
+        result = deterministic.search(group["query"], k=10, trace_on=False)
+        card = next((c for c in result.get("results", [])
+                     if not c.get("close_match") and c.get("photo")
+                     and c["product_id"] in deterministic.index.pos
+                     and deterministic.index.rows[deterministic.index.pos[c["product_id"]]].get("front_path")
+                     and Path(deterministic.index.rows[deterministic.index.pos[c["product_id"]]]["front_path"]).is_file()),
+                    None)
+        items.append({"title": group["title"], "query": group["query"],
+                      "item": ({"photo": card["photo"], "name": card["name"], "price": card["price"],
+                                "product_id": card["product_id"]} if card else None)})
+    return {"items": items}

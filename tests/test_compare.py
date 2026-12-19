@@ -97,3 +97,35 @@ def test_compare_rejects_empty_and_oversize_text(tmp_path, monkeypatch):
         client.post("/ops/api/login", json={"pin": "compare-test-pin"})
         assert client.post("/control/api/compare", json={"text": " "}).status_code == 422
         assert client.post("/control/api/compare", json={"text": "x" * 501}).status_code == 422
+
+
+def test_browse_returns_three_fixed_exact_photo_cards_without_trace_or_dead_end(tmp_path, monkeypatch):
+    db = tmp_path / "browse.db"
+    make_db(db, tmp_path)
+    con = sqlite3.connect(db)
+    photo = str(tmp_path / "red-cat-eye.jpg")
+    con.execute("UPDATE products SET material='metal',material_group='metal',material_raw='metal', "
+                "front_path=? WHERE product_id='A'", (photo,))
+    con.execute("UPDATE products SET color='transparent',colors='[\"transparent\"]',front_path=? WHERE product_id='B'",
+                (photo,))
+    con.execute("UPDATE products SET shape='cat eye',shape_raw='cat eye',front_path=? WHERE product_id='C'", (photo,))
+    con.execute("CREATE TABLE tags (product_id,trait,value,confidence,source,evidence,model,image_hash,needs_review,created_at)")
+    con.execute("INSERT INTO tags VALUES ('A','thickness','thin',.95,'vision_two_view','{}','test','h',0,1)")
+    con.commit()
+    con.close()
+    monkeypatch.setattr(main, "DB", str(db))
+    monkeypatch.setattr(main, "_engine", None)
+    app = FastAPI()
+    app.get("/api/browse")(main.api_browse)
+    with TestClient(app) as client:
+        response = client.get("/api/browse")
+    assert response.status_code == 200
+    items = response.json()["items"]
+    assert [(x["title"], x["query"]) for x in items] == [
+        ("Fine metal", "thin metal frames"), ("Clear & crystal", "clear frames"),
+        ("Cat eye", "cat eye frames")]
+    assert all(x["item"] and x["item"]["photo"] and x["item"]["product_id"] for x in items)
+    con = sqlite3.connect(db)
+    assert con.execute("SELECT COUNT(*) FROM trace_steps").fetchone()[0] == 0
+    assert con.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='dead_ends'").fetchone()[0] == 0
+    con.close()

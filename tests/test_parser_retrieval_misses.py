@@ -22,3 +22,16 @@ def test_gunmetal_typos_are_recovered():
 def test_gold_temple_colour_is_not_frame_colour():
     parsed = lexicon_parse("thin gold temples")
     assert parsed["must"] == [{"field": "thickness", "values": ["thin"]}]
+
+
+def test_explicit_frame_colour_survives_temple_colour():
+    parsed = lexicon_parse("gold frame with thin silver arms")
+    assert parsed["must"] == [
+        {"field": "colour", "values": ["gold"]},
+        {"field": "thickness", "values": ["thin"]},
+    ]
+
+
+def test_unseen_temple_colour_synonym_is_removed():
+    parsed = lexicon_parse("silver temples, round frame")
+    assert parsed["must"] == [{"field": "shape", "values": ["round"]}]

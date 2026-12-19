@@ -10,14 +10,15 @@ field, a tool or an instruction.
 import copy
 import difflib
 import math
+import os
 import re
 
-from app.llm import LLMError, MissingKeyError, SpendCapError, BadJSONError, tagger_model
+from app.llm import LLMError, MissingKeyError, SpendCapError, BadJSONError, provider
 from app.tagging import OCCASIONS, STYLES
 from eval.baselines import (COLOR, GENDER, KIND, MATERIAL, NEG_AFTER, NEG_BEFORE, SHAPE, SIZE, STOP,
                             tokens)
 
-MODEL = tagger_model()
+MODEL = os.environ.get("PARSER_MODEL") or ("us.amazon.nova-lite-v1:0" if provider() == "bedrock" else "gpt-6-luna")
 FIELDS = ["colour", "transparency", "pastel", "shape", "size", "rim", "material", "thickness",
           "bridge", "gender", "kind", "price_max", "price_min", "style", "occasion"]
 SOFT_FIELDS = ("style", "occasion")  # opinions from photos: only ever a preference

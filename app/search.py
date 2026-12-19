@@ -237,12 +237,15 @@ class Engine:
             conds = must + prefer
             cards = [self._card(f, comp_by[f["product_id"]], conds, face, size, rxv, vis) for f in kept]
             no_match = not kept or relaxed is not None
-            self._note_dead_end(con, run_id, text, wishes, p, no_match, relaxed, unavailable, size, trace_on)
+            self._note_dead_end(con, run_id, text, wishes, p, no_match, relaxed, unavailable, size, trace_on,
+                                request={"text": text, "shopper_id": shopper_id, "face_shape": face_shape,
+                                         "size": size, "rx": rx})
             return self._finish(base, cards, no_match, relaxed, None, steps, t_all, dropped, vis["status"])
         finally:
             con.close()
 
-    def _note_dead_end(self, con, run_id, text, wishes, p, no_match, relaxed, unavailable, size, trace_on=True):
+    def _note_dead_end(self, con, run_id, text, wishes, p, no_match, relaxed, unavailable, size, trace_on=True,
+                       request=None):
         """Record searches that found nothing, relaxed a condition, or could not check one."""
         if p["suspicious"] or self.borrowed is not None or not trace_on:
             return
@@ -256,10 +259,8 @@ class Engine:
         if not reasons:
             return
         must, prefer, avoid = wishes
-        if size:
-            must = [c for c in must if c["field"] != "size"]
-        try:
-            deadends.record(con, run_id, text, must, prefer, avoid, " ".join(reasons))
+        try:  # the size band stays in the conditions: it is part of what the shopper asked for
+            deadends.record(con, run_id, text, must, prefer, avoid, " ".join(reasons), request=request)
         except Exception as e:  # noqa: BLE001  recording must never break a search
             del e  # the search result matters more than the log line
 

@@ -296,3 +296,40 @@ def test_one_database_setting(monkeypatch):
     monkeypatch.delenv("APP_DB")
     monkeypatch.setenv("LENSKART_DB", "/x/b.db")
     assert config.db_path() == "/x/b.db"
+
+
+def sized_db(tmp_path):
+    db = make_db(tmp_path, [("S1", "Small Black", "black", "round"), ("L1", "Large Blue", "blue", "round")])
+    c = sqlite3.connect(db)
+    c.execute("UPDATE products SET size_group='small', size='small' WHERE product_id='S1'")
+    c.execute("UPDATE products SET size_group='large', size='large' WHERE product_id='L1'")
+    c.commit()
+    c.close()
+    return db
+
+
+def test_size_control_is_part_of_the_dead_end_and_the_verdict_replays_it(tmp_path):
+    """Codex fixture: one small black frame, one large blue frame, 'Black frames' with size Large."""
+    db = sized_db(tmp_path)
+    eng = Engine(db)
+    assert eng.search("Black frames", size="Large")["no_match"]
+    de = rows(db, "SELECT conditions FROM dead_ends")
+    assert len(de) == 1
+    cond = json.loads(de[0][0])
+    assert {"field": "size", "values": ["large"]} in cond["must"] and cond["request"]["size"] == "large"
+    out = run(db, Vision({"S1": view(colour="black"), "L1": view(colour="blue")}))
+    assert out["status"] != "fixed"  # the small black frame must not count for a Large request
+    assert eng.search("Black frames", size="Large")["no_match"]
+
+
+def test_zero_tagger_calls_keep_it_open_not_unmet_demand(tmp_path):
+    db = pink_frames(tmp_path)
+    Engine(db).search(PINK_Q)
+    for p in ("F1", "F2", "F3"):
+        import os
+        os.remove(str(tmp_path / f"{p}_front.png"))
+        os.remove(str(tmp_path / f"{p}_side.png"))
+    v = Vision({})
+    out = run(db, v)
+    assert v.calls == 0 and out["status"] == "still_open"
+    assert "no candidate frame" in out["why"] or "could not be tagged" in out["why"]

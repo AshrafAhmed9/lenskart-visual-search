@@ -33,16 +33,20 @@ def _norm(conds):
     return sorted((c["field"], tuple(sorted(map(str, c["values"])))) for c in conds)
 
 
-def conditions_key(must, avoid):
-    return hashlib.sha256(json.dumps([_norm(must), _norm(avoid)]).encode()).hexdigest()[:24]
+def conditions_key(must, avoid, request=None):
+    r = request or {}
+    ctl = [r.get("size"), r.get("face_shape"), json.dumps(r.get("rx"), sort_keys=True, default=str),
+           r.get("shopper_id")]
+    return hashlib.sha256(json.dumps([_norm(must), _norm(avoid), ctl]).encode()).hexdigest()[:24]
 
 
-def record(con, run_id, query, must, prefer, avoid, reason):
+def record(con, run_id, query, must, prefer, avoid, reason, request=None):
+    """`request` is the whole shopper request (text, size, face_shape, rx, shopper_id) so a repair can replay it."""
     """Write or bump a dead end. Returns its id, or None when there is nothing to repair."""
     if not (must or avoid) or not reason:
         return None
     init(con)
-    key = conditions_key(must, avoid)
+    key = conditions_key(must, avoid, request)
     row = con.execute("SELECT id,status FROM dead_ends WHERE key=?", (key,)).fetchone()
     now = time.time()
     if row:
@@ -53,7 +57,7 @@ def record(con, run_id, query, must, prefer, avoid, reason):
         return row[0]
     cur = con.execute("INSERT INTO dead_ends (ts,updated,run_id,query,conditions,key,reason,status) "
                       "VALUES (?,?,?,?,?,?,?,?)",
-                      (now, now, run_id, query[:300], json.dumps({"must": must, "prefer": prefer, "avoid": avoid}),
+                      (now, now, run_id, query[:300], json.dumps({"must": must, "prefer": prefer, "avoid": avoid, "request": request}),
                        key, reason, "open"))
     con.commit()
     return cur.lastrowid
@@ -70,6 +74,21 @@ def _de(con, de_id):
     d = dict(r)
     d["cond"] = json.loads(d["conditions"])
     return d
+
+
+def replay(con, de):
+    """Run the shopper's whole request again through Engine.search. -> (ok, summary) or (None, None) for an
+    in-memory database. ok means results came back, nothing was relaxed and nothing needs clarifying."""
+    f = actions.db_file(con)
+    if not f:
+        return None, None
+    from app.search import Engine
+    req = de["cond"].get("request") or {"text": de["query"]}
+    r = Engine(f).search(req.get("text") or de["query"], req.get("shopper_id"), req.get("face_shape"),
+                         req.get("size"), req.get("rx"), trace_on=False)
+    ok = bool(r["results"]) and not r["no_match"] and not r["relaxed"] and not r["clarify"]
+    return ok, {"results": len(r["results"]), "no_match": r["no_match"], "relaxed": r["relaxed"] is not None,
+                "ids": [c["product_id"] for c in r["results"][:5]]}
 
 
 # ---------------------------------------------------------------- evaluation
@@ -230,6 +249,11 @@ def repair(con, de_id, guard, llm, run_id=None, emit=None, max_frames=MAX_FRAMES
     before = {"count": len(before_ids), "ids": before_ids[:10]}
     emit("search_before", {"query": de["query"], "frames_meeting_every_condition": before["count"]})
     if before_ids:
+        ok, rp = replay(con, de)
+        if ok is False:
+            return _finish(con, de, run_id, "still_open",
+                           "frames meet the conditions but the shopper's full request still fails (%s); needs a person"
+                           % json.dumps(rp), before, before, [], [], 0, t0, emit, False)
         return _finish(con, de, run_id, "fixed", "already satisfied by the current catalogue", before, before,
                        [], [], 0, t0, emit, False)
     fresh, examined, unfixable = pick_candidates(con, ix, must, avoid, de["query"])
@@ -243,10 +267,17 @@ def repair(con, de_id, guard, llm, run_id=None, emit=None, max_frames=MAX_FRAMES
         for r in res:
             st[r["status"]] = st.get(r["status"], 0) + 1
         emit("tag", {"statuses": st, "model": getattr(llm, "label", "real client")})
+        tagged_ok = st.get("ok", 0) + st.get("skipped", 0)
         if any(r.get("error") == "ModelUnavailable" for r in res):
             emit("model_unavailable", {"why": "the model session is missing or expired; nothing was changed"})
             return {"id": de_id, "status": "model_unavailable", "skipped": True,
                     "why": "Model unavailable: log in to AWS (aws login --profile hackathon) and run again"}
+    else:
+        tagged_ok = 0
+    if batch and tagged_ok == 0:  # nothing could be looked at: retryable, never "we don't stock this"
+        return _finish(con, de, run_id, "still_open",
+                       "no candidate frame could be tagged (no usable photos or the model made no calls); try again",
+                       before, before, [], batch, unfixable, t0, emit, simulated)
     fields = {FIXABLE[c["field"]] for c in must + avoid if c["field"] in FIXABLE} | \
              {c["field"] for c in must + avoid if c["field"] in FIXABLE}
     want_blend = any(c["field"] == "shape_blend" for c in must)
@@ -263,6 +294,11 @@ def repair(con, de_id, guard, llm, run_id=None, emit=None, max_frames=MAX_FRAMES
     ix2 = rank.Index(con)
     after_ids = strict_ids(ix2, must, avoid)
     after = {"count": len(after_ids), "ids": after_ids[:10]}
+    ok, rp = replay(con, de)
+    if rp is not None:
+        after["replay"] = rp
+    if ok is False:
+        after_ids = []  # the frames exist but the shopper's whole request still fails: not fixed
     emit("rerun", {"query": de["query"], "frames_meeting_every_condition": after["count"]})
     count = lambda *o: sum(x["outcome"] in o for x in outcomes)  # noqa: E731
     remaining = len(fresh) - len(batch)
@@ -277,6 +313,9 @@ def repair(con, de_id, guard, llm, run_id=None, emit=None, max_frames=MAX_FRAMES
             x["reason"] for x in outcomes if x["outcome"] in ("blocked_by_staging", "denied"))
     elif count("replay"):
         status, why = "still_open", "earlier fixes for this were rolled back, rejected or blocked; not re-applied"
+    elif batch and tagged_ok < len(batch):
+        status, why = "still_open", "%d of %d candidate frames could not be tagged; run again" % (
+            len(batch) - tagged_ok, len(batch))
     elif remaining > 0:
         status, why = "still_open", "examined %d of %d candidate frames, none has it yet; run again" % (
             len(batch), len(fresh))

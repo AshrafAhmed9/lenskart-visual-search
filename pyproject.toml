@@ -8,6 +8,8 @@ dependencies = [
     "numpy",
     "pillow>=13.0.0",
     "scipy>=1.18.1",
+    "onnxruntime>=1.32.0",
+    "python-multipart>=0.0.37",
 ]
 
 [dependency-groups]

@@ -75,7 +75,7 @@ function calc(){
   const orders = v.margin>0 ? totalInr/v.margin : NaN;
   const deadEnds = v.searches*v.dead, recovered = deadEnds*v.repairShare;
   const incrementalOrders = recovered*v.lift, benefitInr = incrementalOrders*v.margin;
-  const netInr = benefitInr-totalInr*v.fx;
+  const netInr = benefitInr-totalInr;
   const R = [
    ["Repairs per month (new causes)",f(repairs)],
    ["Monthly model spend",`$${f(model,2)} (tagging $${f(tagSpend,2)}, repairs $${f(repSpend,2)}); text search adds $0`],

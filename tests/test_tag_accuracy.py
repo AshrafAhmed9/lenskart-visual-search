@@ -17,7 +17,7 @@ def mk_tags(path, frames):
 
 
 def frame(trans="opaque", colour="black", pastel="0.1", shape="round", item=("frame", 0.95)):
-    return {"transparency": (trans, .9, {}), "colour": (colour, .9, {}), "pastel": (pastel, .8, {}),
+    return {"transparency": (trans, .9, {}), "colour": (colour, .9, {}), "secondary_colour": ("red" if colour == "brown" else "none", .8, {}), "pastel": (pastel, .8, {}),
             "shape": (shape, .8, {"merged_weights": {shape: .6, "square": .3, "oval": .1}}),
             "item_type": (item[0], item[1], {})}
 
@@ -44,5 +44,8 @@ def test_scores_splits_exclusions_and_wilson(tmp_path, monkeypatch):
     assert test["traits"]["pastel"]["label_unclear_or_n_a"] == 1
     assert test["traits"]["shape"]["right"] == "3/3"
     assert test["traits"]["shape_blend"]["right"] == "1/1"  # P4: top two weights are cat_eye and square
+    multi = ta.judge("colour_multi_aware", tags := {"colour": {"value": "brown"}, "secondary_colour": {"value": "red"}},
+                     {"colour": "multi"})
+    assert multi is True and ta.judge("colour", tags, {"colour": "multi"}) is False
     lo, hi = ta.wilson(8, 10)
     assert 0.48 < lo < 0.5 and 0.94 < hi < 0.95

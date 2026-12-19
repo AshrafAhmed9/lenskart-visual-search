@@ -60,6 +60,12 @@ def judge(trait, tag, lab):
         return tag["transparency"]["value"] == lab["transparency"]
     if trait == "colour":
         return tag["colour"]["value"] == lab["colour"]
+    if trait == "colour_multi_aware":
+        # Rule written after reading dev disagreements only: the label 'multi' means several colours on the
+        # frame, which the tagger reports as a main colour plus a secondary one. Applied to dev and test alike.
+        if lab["colour"] == "multi":
+            return tag["colour"]["value"] == "multi" or tag["secondary_colour"]["value"] != "none"
+        return tag["colour"]["value"] == lab["colour"]
     if trait == "pastel":
         if lab["pastel"] == "unsure":
             return None
@@ -78,7 +84,7 @@ def judge(trait, tag, lab):
     raise ValueError(trait)
 
 
-TRAITS = ["transparency", "colour", "pastel", "shape", "shape_blend"]
+TRAITS = ["transparency", "colour", "colour_multi_aware", "pastel", "shape", "shape_blend"]
 
 
 def score(tags_db, labels_path, products_db=None):

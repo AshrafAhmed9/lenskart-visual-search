@@ -14,12 +14,18 @@ import sqlite3
 import time
 from pathlib import Path
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
 from app import autopilot, config
 
-router = APIRouter()
+def require_reviewer(request: Request):
+    from app.ops import _role
+    if _role(request) != "catalogue":
+        raise HTTPException(403, "reviewer PIN session required")
+
+
+router = APIRouter(dependencies=[Depends(require_reviewer)])
 DB_PATH = None  # tests set it; otherwise APP_DB is read on every request
 HTML = Path(__file__).parent / "static" / "control.html"
 POLL = 0.4
@@ -306,3 +312,7 @@ def _start_autopilot():
 @router.on_event("startup")
 def _startup():
     _start_autopilot()
+
+
+from app.control_views import api as _api  # noqa: E402
+router.include_router(_api)

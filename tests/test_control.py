@@ -6,7 +6,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app import actions, autopilot, catalog, config, control, fakes
+from app import actions, autopilot, catalog, config, control, fakes, ops
 
 SECRET = "SECRET-NOTE-do-not-show"
 
@@ -153,12 +153,22 @@ def test_stream_carries_no_prescription_or_note(tmp_path):
 
 def test_endpoints(tmp_path, monkeypatch):
     db = build(tmp_path)
+    monkeypatch.setenv("REVIEWER_PIN", "test-pin")
     monkeypatch.setattr(control, "DB_PATH", db)
     app = FastAPI()
+    app.include_router(ops.router)
     app.include_router(control.router)
     cl = TestClient(app)
+    assert cl.get("/control").status_code == 403
+    assert cl.get("/control/api/fixes").status_code == 403
+    assert cl.post("/control/api/break", json={"kind": "set_price"}).status_code == 403
+    assert cl.post("/ops/api/login", json={"pin": "test-pin"}).status_code == 200
     assert cl.get("/control").status_code == 200
     assert cl.get("/control/metrics").json()["searches"] == 0
+    assert cl.get("/control/api/fixes").status_code == 200
+    r = cl.post("/control/api/break", json={"kind": "set_price"})
+    assert r.status_code == 200 and r.json()["decision"] == "deny"
+    assert r.json()["catalogue_changed"]["price"] is False
     r = cl.get("/control/qr")
     assert r.status_code == 200 and "svg" in r.headers["content-type"]
     assert control.layer_of(["guard blocked: x"]) == "guard"

@@ -18,6 +18,8 @@ def matches(frame, cond):
         return frame["price"] is not None and frame["price"] <= float(v[0])
     if f == "shape_blend":
         return frame.get("shape_photo", False) and all(frame["shape_w"].get(sh, 0.0) >= BLEND_MIN for sh in v)
+    if f == "price_min":
+        return frame["price"] is not None and frame["price"] >= float(v[0])
     if f == "pastel":
         p = frame["pastel"]
         return p is not None and ((p >= 0.5) if "yes" in v else (p < 0.5))

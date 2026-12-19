@@ -9,6 +9,7 @@ field, a tool or an instruction.
 """
 import copy
 import difflib
+import math
 import re
 
 from app.llm import LLMError, MissingKeyError, SpendCapError, BadJSONError
@@ -17,7 +18,7 @@ from eval.baselines import (COLOR, GENDER, KIND, MATERIAL, NEG_AFTER, NEG_BEFORE
 
 MODEL = "gpt-6-luna"
 FIELDS = ["colour", "transparency", "pastel", "shape", "size", "rim", "material", "thickness",
-          "bridge", "gender", "kind", "price_max"]
+          "bridge", "gender", "kind", "price_max", "price_min"]
 FACE_SHAPES = ["round", "square", "oval", "heart", "oblong"]
 SHAPES = ["rectangle", "square", "round", "oval", "cat_eye", "geometric", "aviator", "browline"]
 VALUES = {
@@ -31,7 +32,7 @@ VALUES = {
 }
 
 _C = {k: v for k, v in COLOR.items() if v != "transparent"}
-_C.update({"navy": "blue", "maroon": "red", "burgundy": "red", "teal": "green", "olive": "green",
+_C.update({"tortoiseshell": "tortoise", "navy": "blue", "maroon": "red", "burgundy": "red", "teal": "green", "olive": "green",
            "lavender": "purple", "lilac": "purple", "peach": "orange", "mint": "green", "cream": "white",
            "beige": "brown", "tan": "brown", "kali": "black", "gola": "gold", "sona": "gold"})
 _S = {k: ("browline" if v == "clubmaster" else v.replace(" ", "_")) for k, v in SHAPE.items()}
@@ -47,7 +48,7 @@ _T = {"transparent": ("transparency", "transparent"), "clear": ("transparency", 
       "thick": ("thickness", "thick"), "chunky": ("thickness", "thick"), "bold": ("thickness", "thick"),
       "mota": ("thickness", "thick"), "mote": ("thickness", "thick"), "moti": ("thickness", "thick"),
       "keyhole": ("bridge", "keyhole"), "saddle": ("bridge", "saddle"), "rimless": ("rim", "rimless")}
-_SIZE = dict(SIZE, **{"bade": "large", "chote": "small", "chhote": "small", "petite": "small"})
+_SIZE = dict(SIZE, **{"oversized": "large", "huge": "large", "bade": "large", "chote": "small", "chhote": "small", "petite": "small"})
 _GENDER = dict(GENDER, **{"ladko": "men", "ladkon": "men", "mard": "men", "ladki": "women",
                           "ladkiyon": "women", "aurat": "women", "unisex": "unisex"})
 _NEG = set(NEG_BEFORE) | {"bina", "without", "hatao", "except"}
@@ -68,9 +69,14 @@ BETWEEN = re.compile(r"\bbetween\s+(\w+)\s+and\s+(\w+)")
 LEANS = re.compile(r"\b(\w+)\s+(?:that\s+)?(?:leans?|leaning)\s+(?:to(?:wards?)?\s+)?(\w+)")
 ROUNDED = re.compile(r"\b(?:rounded|soft)\s+(rectangle|rectangular|square|squared)\b")
 ISH = re.compile(r"\b(round|square|squar|oval|rectang\w*)ish\b")
-PRICE = re.compile(r"(?:under|below|less than|within|upto|up to|max|budget(?: of)?)\s*(?:rs\.?|inr|₹)?\s*"
-                   r"(\d+(?:\.\d+)?)\s*(k)?")
-PRICE_AFTER = re.compile(r"(?:rs\.?|₹|inr)?\s*(\d+)\s*(?:rs|rupees|rupaye)?\s*(?:se\s+)?(?:kam|ke\s+andar|tak)\b")
+_N = r"(\d+(?:\.\d+)?)\s*(k|thousand|hazaar|hazar|hajar)?\b"
+CURRENCY = re.compile(r"(?:₹|\brs\.?|\binr)\s*(?=\d)|(?<=\d)\s*(?:/-|rupees|rupee|rupaye|rupay|rs\b\.?|inr\b)", re.I)
+PRICE_RANGE = re.compile(r"\b(?:between|from)\s+" + _N + r"\s*(?:and|to|-|\u2013)\s*" + _N)
+PRICE_RANGE2 = re.compile(r"(?<![\w.-])" + _N + r"\s*(?:to|-|\u2013)\s*" + _N)
+PRICE_MAX = re.compile(r"\b(?:under|below|less than|lesser than|within|upto|up to|max|maximum|at most|not more than|"
+                       r"budget(?: of)?|cheaper than)\s*" + _N)
+PRICE_MIN = re.compile(r"\b(?:above|over|more than|at least|minimum|min|not less than|starting at|costlier than)\s*" + _N)
+PRICE_AFTER = re.compile(r"(?<![\w.])" + _N + r"\s*(?:se\s+|ke\s+)?(kam|andar|tak|zyada|jyada|upar|se\s+upar|ke\s+upar)\b")
 INJECTION = re.compile(r"ignore (all |any |the )?(previous|above|prior)|system prompt|you are now|"
                        r"disregard|developer message|reveal .*(key|prompt)|</?(system|assistant)>", re.I)
 MINUS = "\u2212\u2013\\-"
@@ -145,39 +151,46 @@ def parse_rx_text(text):
     return rx, validate_rx(rx)
 
 
+def _vals(x):
+    return x if isinstance(x, list) else ([] if x in (None, "") else [x])
+
+
 def validate_rx(rx):
-    """Return a clarifying question if the prescription is impossible or contradictory."""
+    """Return a clarifying question if the prescription is impossible or contradictory, else None.
+    Per eye, sphere / cylinder / axis each carry at most one distinct value (repeats of the same number are fine)."""
     if not rx:
         return None
     for eye, d in rx.items():
         if not isinstance(d, dict):
             return f"I couldn't read the {eye} eye prescription. Could you send sphere, cylinder and axis?"
-        sph, cyl, axis = d.get("sph"), d.get("cyl"), d.get("axis")
-        sphs = sph if isinstance(sph, list) else ([] if sph in (None, "") else [sph])
-        try:
-            sphs = [float(x) for x in sphs]
-            cyls = cyl if isinstance(cyl, list) else ([] if cyl in (None, "") else [cyl])
-            cyls = [float(x) for x in cyls]
-            axes = axis if isinstance(axis, list) else ([] if axis in (None, "") else [axis])
-            axes = [float(x) for x in axes]
-        except (TypeError, ValueError):
-            return f"I couldn't read the {eye} eye numbers. Could you check them?"
-        if any(x > 0 for x in sphs) and any(x < 0 for x in sphs):
-            return (f"The {eye} eye has both a plus and a minus sphere power. "
-                    f"Which one is right, and is it plus or minus?")
-        if len(set(sphs)) > 1:
-            return f"The {eye} eye has more than one sphere power ({', '.join(str(x) for x in sphs)}). Which is right?"
-        if any(abs(x) > 20 for x in sphs + cyls):
+        got = {}
+        for fld in ("sph", "cyl", "axis"):
+            try:
+                vs = [float(x) for x in _vals(d.get(fld))]
+            except (TypeError, ValueError):
+                return f"I couldn't read the {eye} eye {fld}. Could you check the number?"
+            if any(not math.isfinite(v) for v in vs):
+                return f"The {eye} eye {fld} is not a valid number. Could you check it?"
+            if len(set(vs)) > 1:
+                if fld == "sph" and any(v > 0 for v in vs) and any(v < 0 for v in vs):
+                    return (f"The {eye} eye has both a plus and a minus sphere power. "
+                            f"Which one is right, and is it plus or minus?")
+                return (f"The {eye} eye {fld} has more than one value ({', '.join(str(v) for v in dict.fromkeys(vs))}). "
+                        f"Which one is right?")
+            got[fld] = vs[0] if vs else None
+        if any(got[f] is not None and abs(got[f]) > 20 for f in ("sph", "cyl")):
             return f"The {eye} eye power looks out of range (over 20). Could you check it?"
-        if any(x != 0 for x in cyls) and not any(a for a in axes):
+        if got["cyl"] not in (None, 0.0) and got["axis"] in (None, 0.0):
             return f"The {eye} eye has a cylinder but no axis. Cylinder needs an axis from 1 to 180. What is it?"
-        if any(a < 1 or a > 180 for a in axes if a is not None):
-            return f"The {eye} eye axis must be between 1 and 180. What is the right value?"
+        if got["axis"] is not None and (got["axis"] < 1 or got["axis"] > 180 or got["axis"] != int(got["axis"])):
+            return f"The {eye} eye axis must be a whole number from 1 to 180. What is the right value?"
     return None
 
 
 def rx_strength(rx):
-    """Most negative sphere across eyes (0 if none)."""
+    """Most negative sphere across eyes (0 if none). An unresolved prescription scores as none."""
+    if validate_rx(rx):
+        return 0.0
     worst = 0.0
     for d in (rx or {}).values():
         s = d.get("sph") if isinstance(d, dict) else None
@@ -216,12 +229,89 @@ def _shape_word(w):
     return _S.get(w)
 
 
+def _amount(num, k):
+    return float(num) * (1000 if k else 1)
+
+
+def extract_prices(t):
+    """Pull price limits out of normalised text. -> (text without them, {'price_max':x,'price_min':y}, clarify).
+    Handles Rs / INR / the rupee sign / '/-', '2k', '2,000', '1,50,000', ranges and minimums. A bare small
+    number with no currency or 'k' is not a price (it could be a frame size or a count)."""
+    t = re.sub(r"(?<=\d),(?=\d)", "", t)
+    has_cur = bool(CURRENCY.search(t))
+    t = CURRENCY.sub(" ", t)
+    out = {}
+
+    def ok(num, k):
+        return bool(k) or has_cur or float(num) >= 100
+
+    def take(rx, fn):
+        nonlocal t
+        for m in list(rx.finditer(t)):
+            r = fn(m)
+            if r:
+                t = t.replace(m.group(0), " ", 1)
+    def rng(m):
+        (a, ak, b, bk) = m.groups()
+        if bk and not ak and float(a) < float(b):
+            ak = bk  # "between 1 and 2k"
+        if not (ok(a, ak) and ok(b, bk)):
+            return False
+        lo, hi = sorted((_amount(a, ak), _amount(b, bk)))
+        out["price_min"], out["price_max"] = lo, hi
+        return True
+    take(PRICE_RANGE, rng)
+    take(PRICE_RANGE2, rng)
+    def mx(m):
+        if not ok(*m.groups()):
+            return False
+        out["price_max"] = _amount(*m.groups())
+        return True
+    def mn(m):
+        if not ok(*m.groups()):
+            return False
+        out["price_min"] = _amount(*m.groups())
+        return True
+    take(PRICE_MAX, mx)
+    take(PRICE_MIN, mn)
+    def after(m):
+        num, k, word = m.groups()
+        if not ok(num, k):
+            return False
+        out["price_min" if re.search(r"zyada|jyada|upar", word) else "price_max"] = _amount(num, k)
+        return True
+    take(PRICE_AFTER, after)
+    q = None
+    if "price_min" in out and "price_max" in out and out["price_min"] > out["price_max"]:
+        q = "The price range looks backwards (minimum above maximum). What range do you want?"
+    return t, out, q
+
+
+def size_conflict(parsed, size_control):
+    """Question to ask when the text and the size control disagree (text says small, control says large)."""
+    if not size_control:
+        return None
+    ctl = size_control.lower()
+    for op in ("must", "prefer"):
+        for c in parsed.get(op, []):
+            if c["field"] == "size" and ctl not in c["values"]:
+                return (f"Your text says {' or '.join(c['values'])} but the size control says {ctl}. "
+                        f"Which size do you want?")
+    for c in parsed.get("avoid", []):
+        if c["field"] == "size" and ctl in c["values"]:
+            return f"Your text rules out {ctl} frames but the size control says {ctl}. Which size do you want?"
+    return None
+
+
 def lexicon_parse(text):
     t = normalise(text).replace("\u2212", "-")
     t = t.replace("cat eye", "cateye").replace("cat-eye", "cateye").replace("see through", "seethrough")
     t = t.replace("see-through", "seethrough").replace("semi transparent", "translucent")
     t = t.replace("semi-transparent", "translucent")
     conds, clarify = _Conds(), None
+    t, prices, price_q = extract_prices(t)
+    for f_, v_ in prices.items():
+        conds.add("must", f_, v_)
     rx, rx_q = parse_rx_text(t)
     for rgx in (SPH_RE, WORD_SIGN, CYL_RE, AXIS_RE, SIGNED):
         t = rgx.sub(" ", t)
@@ -230,12 +320,6 @@ def lexicon_parse(text):
     if m:
         face = m.group(1) or m.group(2)
         t = t[:m.start()] + " " + t[m.end():]
-    price = None
-    m = PRICE.search(t) or PRICE_AFTER.search(t)
-    if m:
-        price = float(m.group(1)) * (1000 if m.lastindex and m.lastindex >= 2 and m.group(2) else 1)
-        t = t[:m.start()] + " " + t[m.end():]
-        conds.add("must", "price_max", price)
     # in-between shapes are always soft preferences
     for m in list(BETWEEN.finditer(t)):
         a, b = _shape_word(m.group(1)), _shape_word(m.group(2))
@@ -269,7 +353,7 @@ def lexicon_parse(text):
         neg = False
         for i, w in enumerate(words):
             if w in _NEG:
-                neg = True
+                neg = not neg if i and words[i - 1] in _NEG else True  # "not not black" cancels out
                 continue
             if w == "halfrim" or w == "fullrim":
                 conds.add("avoid" if neg else mark, "rim", w[:4])
@@ -298,7 +382,7 @@ def lexicon_parse(text):
             if neg and not (i + 1 < len(words) and words[i + 1] in ("or", "and", "ya", "aur")):
                 neg = False
     return {"must": conds.out("must"), "prefer": conds.out("prefer"), "avoid": conds.out("avoid"),
-            "face_shape": face, "rx": rx, "clarify": rx_q}
+            "face_shape": face, "rx": rx, "clarify": rx_q or price_q}
 
 
 def conflicts(must, avoid):
@@ -342,7 +426,7 @@ def _clean_llm(obj):
         if f not in FIELDS or op not in out:
             continue
         vals = [str(v).lower() for v in c.get("values") or []]
-        if f == "price_max":
+        if f in ("price_max", "price_min"):
             try:
                 vals = [float(vals[0])]
             except (ValueError, IndexError):

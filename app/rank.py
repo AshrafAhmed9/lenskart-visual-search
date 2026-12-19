@@ -10,9 +10,9 @@ score = 3.0*photo (photo searches only) + 3.0*look + 1.5*memory + 1.0*face + 1.0
          counts 1 on frames that have the trait. Edge weight multiplies.
   face   shape weights . the face rule (graph edges face:<shape> -suits_face-> trait:shape=<s>), -1..1
   size   only when the shopper gives a band. The band itself is a hard filter. Inside it, mm distance from
-         the band centre when frame width is known (basis "mm"), otherwise 1.0 (basis "band").
+         the band centre when frame width is known (basis "mm"), otherwise UNKNOWN_FIT = 0.6 (basis "band").
   rx     strong minus power: favours small lenses and full rims, -1..1 scaled by power over -3.
-  photo  cosine to the uploaded picture, scaled 0..1 across the candidates (min-max)
+  photo  raw cosine to the uploaded picture, (cos - floor) / (1 - floor) clipped to 0..1, floor = embed.PHOTO_FLOOR
   lex    share of query words found in the frame's name and fields (tie-break)
   pop    purchases / max purchases (tie-break)
 """
@@ -22,7 +22,7 @@ import re
 import numpy as np
 
 from app.catalog import connect
-from app import graph
+from app import embed, graph
 from app.parse import SHAPES, rx_strength
 
 W = dict(photo=3.0, look=3.0, memory=1.5, face=1.0, size=1.0, rx=1.0, lex=0.3, pop=0.1)
@@ -42,11 +42,25 @@ FACE_RULES = {
                "oval": 0.0, "browline": 0.2, "rectangle": -0.8},
 }
 BLEND_MIN = 0.2
+# Size score when the frame has no width in mm. A measured frame scores 1 - 0.5*min(1, |mm - centre| / 8), so
+# 0.6 equals a frame 6.4 mm off the band centre: any measured frame within 6 mm of the centre beats an unknown
+# one, and an unknown one only beats frames that sit at the very edge of the band.
+UNKNOWN_FIT = 0.6
 BAND_MM = {"small": 131.0, "medium": 136.0, "large": 142.0}  # centres of catalogue frame widths
 CAT = ["colour", "transparency", "shape", "size", "rim", "material", "thickness", "bridge", "gender", "kind"]
 MEM_KEYS = ["colour", "shape", "material", "rim", "thickness"]
 LOOK_TRAITS = {"colour", "transparency", "pastel", "shape", "thickness", "bridge"}
 TOK = re.compile(r"[a-z0-9]+")
+
+
+def photo_scan(index, photo_vec):
+    """Best raw cosine over every frame and whether it clears the floor. For search.py: when
+    no_confident_match is True the picture is probably not glasses; say so and do not rank by it."""
+    emb = getattr(index, "photo_emb", None)
+    if emb is None or photo_vec is None or not len(emb):
+        return {"best_cosine": None, "no_confident_match": True}
+    best = float((emb @ photo_vec).max())
+    return {"best_cosine": round(best, 4), "no_confident_match": embed.no_confident_match(best)}
 
 
 def seed_graph_rules(con):
@@ -120,8 +134,16 @@ class Index:
                     w = None
                 if w and pid in self.pos and self.traits[self.pos[pid]].get("shape", {}).get("source") == "photo":
                     self.shape_w[self.pos[pid]] = [float(w.get(s, 0.0)) for s in SHAPES]
+        for i, t in enumerate(self.traits):  # a published correction can carry blend weights
+            b = t.get("shape_blend")
+            if b and t.get("shape", {}).get("source") == "correction":
+                w = graph.decode_blend(b["value"])
+                if w:
+                    self.shape_w[i] = [float(w.get(s, 0.0)) for s in SHAPES]
         self.shape_ix = ix
-        self.shape_photo = np.array([t.get("shape", {}).get("source") == "photo" and self.shape_w[i].sum() > 0
+        self.shape_photo = np.array([(t.get("shape", {}).get("source") == "photo"
+                                      or (t.get("shape", {}).get("source") == "correction" and "shape_blend" in t))
+                                     and self.shape_w[i].sum() > 0
                                      for i, t in enumerate(self.traits)], bool)
         pop = dict(con.execute("SELECT product_id,COUNT(*) FROM purchases GROUP BY product_id")) \
             if con.execute("SELECT 1 FROM sqlite_master WHERE name='purchases'").fetchone() else {}
@@ -146,6 +168,8 @@ class Index:
         n = len(self)
         if f == "price_max":
             m = np.nan_to_num(self.price, nan=1e18) <= float(v[0])
+        elif f == "price_min":
+            m = np.nan_to_num(self.price, nan=-1.0) >= float(v[0])
         elif f == "pastel":
             m = (self.pastel >= 0.5) if "yes" in v else (self.pastel < 0.5)
             m = np.where(np.isnan(self.pastel), False, m)
@@ -244,7 +268,7 @@ class Index:
         if size in BAND_MM:
             mm = self.width[idx]
             have = ~np.isnan(mm)
-            size_s = np.where(have, 1 - 0.5 * np.minimum(1, np.abs(np.nan_to_num(mm) - BAND_MM[size]) / 8), 1.0)
+            size_s = np.where(have, 1 - 0.5 * np.minimum(1, np.abs(np.nan_to_num(mm) - BAND_MM[size]) / 8), UNKNOWN_FIT)
             basis = np.where(have, "mm", "band").astype(object)
 
         rx_s = np.zeros(idx.size)
@@ -278,8 +302,7 @@ class Index:
         photo = np.zeros(idx.size)
         if photo_vec is not None and getattr(self, "photo_emb", None) is not None:
             sim = self.photo_emb[idx] @ photo_vec
-            lo, hi = float(sim.min()), float(sim.max())
-            photo = (sim - lo) / (hi - lo) if hi - lo > 1e-6 else np.zeros(idx.size)
+            photo = np.clip((sim - embed.PHOTO_FLOOR) / (1 - embed.PHOTO_FLOOR), 0, 1)
         q = set(query_tokens)
         lex = np.array([len(q & self.doc[i]) / len(q) if q else 0.0 for i in idx])
         total = (W["photo"] * photo + W["look"] * look + W["memory"] * mem + W["face"] * face_s + W["size"] * size_s
@@ -287,7 +310,8 @@ class Index:
         order = np.lexsort((np.array(self.ids, dtype=object)[idx], -total))[:k]
         out = []
         for o in order:
-            out.append((int(idx[o]), {"look": float(look[o]), "memory": float(mem[o]), "photo": float(photo[o]), "face": float(face_s[o]),
+            out.append((int(idx[o]), {"look": float(look[o]), "memory": float(mem[o]), "photo": float(photo[o]),
+                                      "photo_cos": float(sim[o]) if photo_vec is not None and getattr(self, "photo_emb", None) is not None else 0.0, "face": float(face_s[o]),
                                       "size": float(size_s[o]), "rx": float(rx_s[o]), "lex": float(lex[o]),
                                       "pop": float(self.pop[idx[o]]), "total": float(total[o]),
                                       "size_basis": str(basis[o])}))

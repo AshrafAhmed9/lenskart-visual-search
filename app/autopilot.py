@@ -155,6 +155,7 @@ class Autopilot:
         self.guard_factory = guard_factory or (lambda d, r: deadends.make_guard(d, r, live=True))
         self.max_repairs = max_repairs
         self.poll = poll
+        self.since = SESSION_START  # a dead end counts when it opened or was hit again during this session
         self.seen = set()
         self.done = 0
         self.stop = threading.Event()
@@ -192,7 +193,7 @@ class Autopilot:
                 set_state("limit", "session limit of %d repairs reached" % self.max_repairs, con, repairs=self.done)
                 return None
             todo = [r for r in con.execute("SELECT id,query,reason,run_id FROM dead_ends WHERE status='open' "
-                                           "ORDER BY id") if r[0] not in self.seen]
+                                           "AND updated>=? ORDER BY id", (self.since,)) if r[0] not in self.seen]
             if not todo:
                 if STATE["status"] != "budget":
                     set_state("watching", "watching for dead ends", con, repairs=self.done)

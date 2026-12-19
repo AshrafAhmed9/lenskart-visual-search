@@ -66,7 +66,7 @@ def test_stream_emits_steps_of_a_fake_repair(tmp_path, monkeypatch):
 def test_autopilot_refuses_a_database_that_is_not_a_demo_copy(tmp_path):
     db = build(tmp_path, demo=False)
     c = sqlite3.connect(db)
-    c.execute("INSERT INTO dead_ends (ts,updated,run_id,query,conditions,key,reason,status) VALUES (1,1,'s','q','{}','k','r','open')")
+    c.execute("INSERT INTO dead_ends (ts,updated,run_id,query,conditions,key,reason,status) VALUES (1,%f,'s','q','{}','k','r','open')" % time.time() + "")
     c.commit()
     c.close()
     called = []
@@ -78,7 +78,7 @@ def test_autopilot_refuses_a_database_that_is_not_a_demo_copy(tmp_path):
 def test_budget_stop_shows_budget_reached(tmp_path, monkeypatch):
     db = build(tmp_path)
     c = sqlite3.connect(db)
-    c.execute("INSERT INTO dead_ends (ts,updated,run_id,query,conditions,key,reason,status) VALUES (1,1,'s','q','{}','k','r','open')")
+    c.execute("INSERT INTO dead_ends (ts,updated,run_id,query,conditions,key,reason,status) VALUES (1,%f,'s','q','{}','k','r','open')" % time.time() + "")
     c.commit()
     c.close()
     monkeypatch.setattr(autopilot.llm_mod, "budget", lambda *a, **k: {"runtime_left": 0.0})
@@ -91,7 +91,7 @@ def test_budget_stop_shows_budget_reached(tmp_path, monkeypatch):
 def test_missing_credentials_become_model_unavailable(tmp_path):
     db = build(tmp_path)
     c = sqlite3.connect(db)
-    c.execute("INSERT INTO dead_ends (ts,updated,run_id,query,conditions,key,reason,status) VALUES (1,1,'s','q','{}','k','r','open')")
+    c.execute("INSERT INTO dead_ends (ts,updated,run_id,query,conditions,key,reason,status) VALUES (1,%f,'s','q','{}','k','r','open')" % time.time() + "")
     c.commit()
     c.close()
 

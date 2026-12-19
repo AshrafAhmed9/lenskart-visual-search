@@ -4,7 +4,7 @@ A search that finds nothing, had to relax a condition, or could not check a cond
 (deduplicated by normalised conditions). Repairing one: pick frames the catalogue cannot rule out that
 lack a photo tag for the missing trait (at most 20 per pass), tag them blind to catalogue labels, hold
 the tags as candidates, propose each value through actions.propose_fix, then rerun the original
-conditions. `fixed` only when the rerun satisfies every must and avoid; `unmet_demand` when every
+conditions. `fixed` only when the rerun recovers exact matches; `unmet_demand` when every
 possible candidate was examined and none has the trait. Nothing is ever forced to match.
 """
 import hashlib
@@ -93,7 +93,8 @@ def replay(con, de):
     r = Engine(f).search(req.get("text") or de["query"], req.get("shopper_id"), req.get("face_shape"),
                          req.get("size"), req.get("rx"), trace_on=False)
     ok = bool(r["results"]) and not r["no_match"] and not r["relaxed"] and not r["clarify"]
-    return ok, {"results": len(r["results"]), "no_match": r["no_match"], "relaxed": r["relaxed"] is not None,
+    return ok, {"exact_count": r.get("exact_count", 0) if ok else 0,
+                "results": len(r["results"]), "no_match": r["no_match"], "relaxed": r["relaxed"] is not None,
                 "ids": [c["product_id"] for c in r["results"][:5]],
                 "frames": [c["product_id"] for c in r["results"][:10] if not c.get("close_match")]}
 
@@ -266,6 +267,22 @@ def _cost(con, run_id):
                        .fetchone()[0] or 0.0), 6) if actions._has(con, "traces") else 0.0
 
 
+def _matches(con, de, ids):
+    # A replay can drop an unchecked condition, so keep the strict count as an upper bound.
+    result = {"count": len(ids), "ids": ids[:10]}
+    _, rp = replay(con, de)
+    if rp is not None:
+        result["replay"] = rp
+        result["count"] = min(len(ids), rp["exact_count"])
+        if result["count"] < len(ids):
+            result["ids"] = [pid for pid in rp["frames"] if pid in ids][:result["count"]]
+    return result
+
+
+def _recovered(before, after):
+    return after > before and (before == 0 or after >= THIN_EXACT)
+
+
 def repair(con, de_id, guard, llm, run_id=None, emit=None, max_frames=MAX_FRAMES):
     """One repair pass on one dead end. `llm` has LLM.call_json, `guard` has Guard.check."""
     actions.init(con)
@@ -283,15 +300,10 @@ def repair(con, de_id, guard, llm, run_id=None, emit=None, max_frames=MAX_FRAMES
     must, avoid = de["cond"]["must"], de["cond"]["avoid"]
     ix = rank.Index(con)
     before_ids = strict_ids(ix, must, avoid)
-    before = {"count": len(before_ids), "ids": before_ids[:10]}
+    before = _matches(con, de, before_ids)
     emit("search_before", {"query": de["query"], "frames_meeting_every_condition": before["count"]})
-    if len(before_ids) > THIN_EXACT:
-        ok, rp = replay(con, de)
-        if ok is False:
-            return _finish(con, de, run_id, "still_open",
-                           "frames meet the conditions but the shopper's full request still fails (%s); needs a person"
-                           % json.dumps(rp), before, before, [], [], 0, t0, emit, False)
-        return _finish(con, de, run_id, "fixed", "already satisfied by the current catalogue", before, before,
+    if before["count"] > THIN_EXACT:
+        return _finish(con, de, run_id, "not_recovered", "already satisfied by the current catalogue", before, before,
                        [], [], 0, t0, emit, False)
     fresh, examined, unfixable = pick_candidates(con, ix, must, avoid, de["query"])
     batch = fresh[:max_frames]
@@ -330,18 +342,15 @@ def repair(con, de_id, guard, llm, run_id=None, emit=None, max_frames=MAX_FRAMES
             emit("propose", outcomes[-1])
     ix2 = rank.Index(con)
     after_ids = strict_ids(ix2, must, avoid)
-    after = {"count": len(after_ids), "ids": after_ids[:10]}
-    ok, rp = replay(con, de)
-    if rp is not None:
-        after["replay"] = rp
-    if ok is False:
-        after_ids = []  # the frames exist but the shopper's whole request still fails: not fixed
+    after = _matches(con, de, after_ids)
     emit("rerun", {"query": de["query"], "frames_meeting_every_condition": after["count"]})
     count = lambda *o: sum(x["outcome"] in o for x in outcomes)  # noqa: E731
     remaining = len(fresh) - len(batch)
-    if after_ids:
+    if _recovered(before["count"], after["count"]):
         status, why = "fixed", "%d published, rerun finds %d frames meeting every condition" % (
-            count("published"), len(after_ids))
+            count("published"), after["count"])
+    elif before["count"] or after_ids:
+        status, why = "not_recovered", "exact matches: %d before, %d after" % (before["count"], after["count"])
     elif count("queued"):
         status, why = "still_open", "%d fixes wait for a person (guard unavailable or evidence not strong enough)" % \
                       count("queued")
@@ -429,11 +438,19 @@ def recheck(con, de_id):
         return None
     ix = rank.Index(con)
     ids = strict_ids(ix, de["cond"]["must"], de["cond"]["avoid"])
-    if ids and de["status"] in ("still_open", "open"):
+    if ids and de["status"] in ("still_open", "open", "not_recovered"):
+        after = _matches(con, de, ids)
+        before = json.loads(de["before"] or "{}").get("count", 0)
+        if not _recovered(before, after["count"]):
+            con.execute("UPDATE dead_ends SET status='not_recovered', after=?, updated=?, note=? WHERE id=?",
+                        (json.dumps(after), time.time(), "exact matches: %d before, %d after" % (before, after["count"]),
+                         de_id))
+            con.commit()
+            return "not_recovered"
         pub = [dict(zip(("product_id", "fix_id"), r)) for r in con.execute(
             "SELECT product_id,id FROM fixes WHERE source=? AND status='published'", ("dead_end:%d" % de_id,))]
         con.execute("UPDATE dead_ends SET status='fixed', after=?, updated=?, note=? WHERE id=?",
-                    (json.dumps({"count": len(ids), "ids": ids[:10]}), time.time(),
+                    (json.dumps(after), time.time(),
                      "fixed after a reviewer approved the queued fixes", de_id))
         con.commit()
         _activate_cases(con, de, pub, ids)

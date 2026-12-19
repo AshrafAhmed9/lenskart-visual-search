@@ -19,7 +19,7 @@ button.go{background:#1c6b3a;color:#fff;border-color:#1c6b3a} button.no{backgrou
 small,.muted{color:#666} textarea,input,select{font:inherit;padding:6px;max-width:100%}
 .sim{display:inline-block;padding:1px 8px;border-radius:10px;background:#fde8c8;color:#7a4300;font-size:12px;font-weight:600;white-space:nowrap}
 .pill{display:inline-block;padding:1px 9px;border-radius:10px;font-size:12px;font-weight:600;background:#eee}
-.pill.fixed{background:#dff0e5;color:#14502a}.pill.open,.pill.still_open{background:#f9e3e3;color:#7a1d1d}.pill.unmet_demand{background:#fff0cc;color:#6b4a00}
+.pill.fixed{background:#dff0e5;color:#14502a}.pill.open,.pill.still_open,.pill.not_recovered{background:#f9e3e3;color:#7a1d1d}.pill.unmet_demand{background:#fff0cc;color:#6b4a00}
 #banner{flex-basis:100%;font-size:14px}
 #banner.demo{color:#7a4300}
 .log{white-space:pre-wrap;font-size:13px;background:#f3f3ef;border-radius:6px;padding:8px;margin-top:8px}
@@ -66,7 +66,7 @@ const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&g
 const hdr=()=>({"Content-Type":"application/json"});
 async function post(u,b){const r=await fetch(u,{method:"POST",headers:hdr(),body:JSON.stringify(b)});return r.json()}
 const SIM='<span class="sim" title="Made by a stand-in model, not a real one">Simulated model</span>';
-const STATUS={open:"Open",still_open:"Still open",fixed:"Fixed",unmet_demand:"We do not stock this",duplicate:"Duplicate request",retries_exhausted:"Retries exhausted",budget_exhausted:"Daily repair budget reached"};
+const STATUS={open:"Open",still_open:"Still open",fixed:"Fixed",not_recovered:"Not recovered",unmet_demand:"We do not stock this",duplicate:"Duplicate request",retries_exhausted:"Retries exhausted",budget_exhausted:"Daily repair budget reached"};
 const REASON=s=>String(s||"").replace(/^unchecked:(.*)$/,"could not check $1").replace(/^no_match$/,"no frames matched").replace(/^relaxed:(.*)$/,"had to skip $1").replace(/_/g," ");
 const val=v=>v===null||v===undefined||v===""?"(blank)":esc(v);
 function sig(e){return (e&&e.signals||[]).map(s=>`${esc(s.name)}: ${esc(s.value)} (${esc(s.confidence)}) ${esc(s.vote)}`).join("<br>")||"none"}

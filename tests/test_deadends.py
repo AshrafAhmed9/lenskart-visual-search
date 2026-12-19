@@ -4,7 +4,7 @@ import sqlite3
 import pytest
 from PIL import Image
 
-from app import actions, catalog, config, deadends, graph, rank, repair
+from app import actions, catalog, config, deadends, graph, rank, repair, tagging
 from app.fakes import FakeGuard
 from app.search import Engine
 from tests.test_tagging import view
@@ -90,6 +90,33 @@ def test_missing_label_filled_wrong_label_corrected_and_search_succeeds(tmp_path
     assert rows(db, "SELECT product_id,expect,status FROM search_cases WHERE note='dead_end:1'") == \
         [("F1", "present", "active")]
     assert not rows(db, "SELECT 1 FROM sqlite_master WHERE name='tags'")  # candidates never reached the live tags
+
+
+@pytest.mark.parametrize("before,pastel,after,status", [
+    (1, 1, 1, "not_recovered"),
+    (0, 3, 3, "fixed"),
+    (1, 2, 2, "fixed"),
+    (1, 3, 1, "not_recovered"),
+])
+def test_repair_requires_more_exact_matches(tmp_path, before, pastel, after, status):
+    db = make_db(tmp_path, [(f"F{i}", f"Pink frame {i}", "pink", "round") for i in range(3)])
+    Engine(db).search(PINK_Q)
+    if before:
+        with sqlite3.connect(db) as con:
+            con.executescript(tagging.SCHEMA_DDL)
+            con.execute("INSERT INTO tags VALUES (?,?,?,?,?,?,?,?,?,?)",
+                        ("F0", "pastel", "0.9", 0.99, "vision_two_view", "{}", "m", "h", 1, 0))
+    if pastel > after:
+        # Only the full request carries the size filter in this stored dead end.
+        with sqlite3.connect(db) as con:
+            con.execute("UPDATE products SET size_group='small', size='small' WHERE product_id='F0'")
+            con.execute("UPDATE dead_ends SET conditions=json_set(conditions, '$.request.size', 'small')")
+    vision = Vision({f"F{i}": view(colour="pink", pastel=0.9 if i < pastel else 0.1) for i in range(3)})
+    out = run(db, vision)
+    assert (out["before"]["count"], out["after"]["count"]) == (before, after)
+    assert out["status"] == status
+    assert out["report"]["published"]
+    assert bool(rows(db, "SELECT id FROM search_cases WHERE status='active'")) == (status == "fixed")
 
 
 def test_genuine_no_stock_is_unmet_demand_not_a_forced_match(tmp_path):

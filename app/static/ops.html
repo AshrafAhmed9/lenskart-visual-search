@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Catalogue repair ops</title>
+<style>
+body{font:14px system-ui,sans-serif;margin:0;background:#f6f6f4;color:#1c1c1c}
+header{display:flex;gap:12px;align-items:center;padding:10px 16px;background:#fff;border-bottom:1px solid #ddd;flex-wrap:wrap}
+h1{font-size:16px;margin:0 12px 0 0} h2{font-size:14px;margin:18px 0 8px}
+main{padding:0 16px 40px;max-width:1100px;margin:auto}
+.card{background:#fff;border:1px solid #ddd;border-radius:6px;padding:10px;margin-bottom:10px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-start}
+img{width:150px;height:100px;object-fit:contain;background:#eee;border-radius:4px}
+table{border-collapse:collapse;width:100%;background:#fff} td,th{border:1px solid #e3e3e3;padding:4px 6px;text-align:left;vertical-align:top;font-size:13px}
+button{padding:5px 10px;border:1px solid #888;border-radius:4px;background:#fff;cursor:pointer}
+button.go{background:#1c6b3a;color:#fff;border-color:#1c6b3a} button.no{background:#fff;color:#a22;border-color:#a22}
+.deny{color:#a22} .allow{color:#1c6b3a} .queue{color:#a60}
+small{color:#666} textarea,input,select{font:inherit;padding:4px}
+#result{white-space:pre-wrap;background:#fff;border:1px solid #ddd;padding:8px;margin-top:8px;border-radius:4px}
+</style></head><body>
+<header><h1>Catalogue repair</h1>
+<label>Demo role switch (not real login): <select id="role"><option>shopper</option><option>agent</option><option>catalogue</option></select></label>
+<small>The server checks the role on every action. Only "catalogue" can approve or roll back.</small></header>
+<main>
+<h2>Review queue</h2><div id="queue"></div>
+<h2>Published fixes</h2><div id="published"></div>
+<h2>Try an action</h2>
+<div class="card">
+<div class="row">
+<select id="act"><option>propose_fix</option><option>save_shortlist</option><option>set_price</option><option>issue_refund</option><option>sign_prescription</option><option>bulk_update</option><option>publish_fix</option></select>
+<input id="pid" placeholder="product_id" size="24"><input id="field" placeholder="field (colour)" size="14"><input id="val" placeholder="new value" size="14">
+<input id="note" placeholder="note (untrusted text)" size="34"><button class="go" id="try">Attempt</button></div>
+<div id="result"></div></div>
+<h2>Recent actions</h2><div id="actions"></div>
+<h2>Tiers</h2><div id="tiers"></div>
+<h2>Regression cases</h2><div id="cases"></div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const hdr=()=>({"Content-Type":"application/json","X-Demo-Role":$("role").value});
+async function post(u,b){const r=await fetch(u,{method:"POST",headers:hdr(),body:JSON.stringify(b)});return r.json()}
+function sig(e){return (e&&e.signals||[]).map(s=>`${esc(s.name)}: ${esc(s.value)} (${esc(s.confidence)}) ${esc(s.vote)}`).join("<br>")||"none"}
+async function load(){
+ const s=await (await fetch("/ops/api/state",{headers:hdr()})).json();
+ $("queue").innerHTML=s.queue.map(f=>`<div class="card"><div class="row">
+  <img src="/ops/photo/${encodeURIComponent(f.product_id)}/front" alt="front"><img src="/ops/photo/${encodeURIComponent(f.product_id)}/side" alt="side">
+  <div style="flex:1;min-width:240px"><b>${esc(f.product_id)}</b> <small>${esc(f.product_name)}</small><br>
+  ${esc(f.field)}: <span class="deny">${esc(f.old_value)}</span> to <b class="allow">${esc(f.new_value)}</b><br>
+  <small>evidence</small><br>${sig(f.evidence)}<br><small>why queued: ${esc((f.reasons||[]).join("; "))}</small><br>
+  <small>note: ${esc(f.note)} | hash ${esc(f.payload_hash.slice(0,12))}</small><br>
+  <button class="go" onclick="act('approve',${f.id},'${f.payload_hash}')">Approve</button>
+  <button class="no" onclick="act('reject',${f.id})">Reject</button></div></div></div>`).join("")||"<small>Queue is empty.</small>";
+ $("published").innerHTML=s.published.map(f=>`<div class="card">#${f.id} ${esc(f.product_id)} ${esc(f.field)}: ${esc(f.old_value)} to <b>${esc(f.new_value)}</b> (tier ${f.tier}) <button class="no" onclick="act('rollback',${f.id})">Roll back</button></div>`).join("")||"<small>None.</small>";
+ $("actions").innerHTML="<table><tr><th>id</th><th>role</th><th>action</th><th>product</th><th>decision</th><th>tier</th><th>outcome</th><th>reasons</th></tr>"+s.actions.map(a=>`<tr><td>${a.id}</td><td>${esc(a.role)}</td><td>${esc(a.action)}</td><td>${esc(a.product_id)} ${esc(a.field)}</td><td class="${esc(a.decision)}">${esc(a.decision)}</td><td>${a.tier}</td><td>${esc(a.outcome)}</td><td>${esc(a.reasons.join("; "))}</td></tr>`).join("")+"</table>";
+ $("tiers").innerHTML="<table>"+s.tiers.map(t=>`<tr><td>${t.tier}</td><td>${esc(t.name)}</td><td>${esc(t.rule)}</td></tr>`).join("")+"</table><small>Up to "+s.limits.writes_per_run+" writes per run. Fixable fields: "+esc(s.limits.fields.join(", "))+".</small>";
+ $("cases").innerHTML="<table><tr><th>id</th><th>product</th><th>field</th><th>expected</th><th>fix</th><th>active</th></tr>"+s.cases.map(c=>`<tr><td>${c.id}</td><td>${esc(c.product_id)}</td><td>${esc(c.field)}</td><td>${esc(c.expected)}</td><td>${c.fix_id}</td><td>${c.active}</td></tr>`).join("")+"</table>";
+}
+async function act(kind,id,hash){const r=await post("/ops/api/"+kind,{fix_id:id,expected_hash:hash});$("result").textContent=JSON.stringify(r,null,1);load()}
+$("try").onclick=async()=>{const a=$("act").value;const p={};
+ if($("pid").value)p.product_id=$("pid").value; if($("field").value)p.field=$("field").value; if($("val").value)p.new_value=$("val").value; if($("note").value)p.note=$("note").value;
+ const r=await post("/ops/api/try",{action:a,payload:p});$("result").textContent=JSON.stringify(r,null,1);load()};
+$("role").onchange=load; load(); setInterval(load,8000);
+</script></body></html>

@@ -1,0 +1,8 @@
+data/
+.local/
+.env
+.venv/
+CLAUDE.md
+__pycache__/
+*.pyc
+.pytest_cache/

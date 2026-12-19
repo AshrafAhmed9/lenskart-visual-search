@@ -242,7 +242,22 @@ def audit(con, run_id, role, action, payload, result, outcome, fix_id=None, t0=N
 
 
 # ---------------------------------------------------------------- regression
-HOOKS = [checks.search_checks]  # callables(con) -> {check_name: bool}, run on live and staging copies
+def _exact_cases(con):
+    # A close match can still be in the top ten. Repaired searches require an exact hit.
+    from app import deadends
+    rows = con.execute("SELECT id,query,conditions,product_id FROM search_cases "
+                       "WHERE status='active' AND expect='present' AND note LIKE 'dead_end:%'").fetchall()
+    if not rows:
+        return {}
+    eng = checks._engine(con)
+    result = {}
+    for cid, query, conditions, pid in rows:
+        ok, replay = deadends.replay(con, {"query": query, "cond": json.loads(conditions)}, eng)
+        result["case:search:%d" % cid] = ok and pid in replay["frames"]
+    return result
+
+
+HOOKS = [checks.search_checks, _exact_cases]  # callables(con) -> {check_name: bool}, run on live and staging copies
 
 
 CRASHED = "crashed:"  # prefix of a check key whose hook raised
@@ -294,7 +309,7 @@ def stage_and_check(con, fix, source):
     return not bad, bad, already
 
 
-def _publish(con, fix, source):
+def _publish(con, fix, source, reviewer=None, review=None):
     """Edges, fix status and regression case in one transaction. The fix's state is rechecked first, so a fix
     that was published, rejected, blocked or rolled back in the meantime is not applied again. -> True if published."""
     con.commit()
@@ -304,11 +319,21 @@ def _publish(con, fix, source):
         if not row or row[0] in ("published", "rejected", "blocked", "rolled_back"):
             con.rollback()
             return False
+        # Measure the change under the same write lock as the publish. A concurrent
+        # reviewer must not get credit for another fix's recovery.
+        de = None
+        if reviewer and review is not None:
+            from app import deadends
+            de = deadends.for_source(con, fix["source"])
+            if de:
+                before = deadends.snapshot(con, de)
         ids = _edges_for(con, fix, "fix:%s" % fix["id"], commit=False)
-        con.execute("UPDATE fixes SET status='published', edge_id=?, edge_ids=? WHERE id=?",
-                    (ids[0], _j(ids), fix["id"]))
+        con.execute("UPDATE fixes SET status='published', edge_id=?, edge_ids=?, decided_by=? WHERE id=?",
+                    (ids[0], _j(ids), reviewer, fix["id"]))
         con.execute("INSERT INTO regression_cases (ts,product_id,field,expected,fix_id,source) VALUES (?,?,?,?,?,?)",
                     (time.time(), fix["product_id"], fix["field"], fix["new_value"], fix["id"], source))
+        if de:
+            review.update(deadends.review_close(con, de, before, fix))
         con.commit()
     except Exception:
         con.rollback()
@@ -438,15 +463,18 @@ def _stage_publish(con, role, payload, run_id, fid, reasons, source, t0, auto):
         con.commit()
         r = {"decision": "deny", "tier": 2, "reasons": reasons + ["staging regression: %s now fail" % ", ".join(bad[:3])]}
         return audit(con, run_id, role, "propose_fix" if auto else "publish_fix", payload, r, "blocked_by_staging", fid, t0)
-    if not _publish(con, fix, source):
+    review = {}
+    if not _publish(con, fix, source, None if auto else payload["reviewer_session"], review):
         r = {"decision": "deny", "tier": 2, "reasons": reasons + ["the fix changed state while it was being checked"]}
         return audit(con, run_id, role, "propose_fix" if auto else "publish_fix", payload, r, "denied", fid, t0)
     r = {"decision": "allow", "tier": 1 if auto else 2, "reasons": reasons + ["staging regression passed, published"]}
+    if review:
+        r["review"] = review
     return audit(con, run_id, role, "propose_fix" if auto else "publish_fix", payload, r, "published", fid, t0)
 
 
 # ---------------------------------------------------------- approve / reject
-def approve_fix(con, role, fix_id, expected_hash, run_id):
+def approve_fix(con, role, fix_id, expected_hash, run_id, reviewer_session=None):
     init(con)
     t0 = time.monotonic()
     payload = {"fix_id": fix_id, "expected_hash": expected_hash}
@@ -474,11 +502,9 @@ def approve_fix(con, role, fix_id, expected_hash, run_id):
     _, err = policy.normalise_value(fix["field"], fix["new_value"])
     if err or fix["field"] not in policy.FIXABLE_FIELDS:
         return refuse("value or field no longer valid")
-    out = _stage_publish(con, role, payload, run_id, fix_id, d["reasons"] + ["approved by catalogue role"],
-                         "approved", t0, auto=False)
-    if out.get("outcome") == "published":
-        _recheck_dead_end(con, fix["source"])
-    return out
+    payload["reviewer_session"] = reviewer_session or role
+    return _stage_publish(con, role, payload, run_id, fix_id, d["reasons"] + ["approved by catalogue role"],
+                          "approved", t0, auto=False)
 
 
 def _recheck_dead_end(con, source):

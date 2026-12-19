@@ -185,7 +185,13 @@ def _run():
 def approve(body: dict, request: Request):
     con = _con()
     try:
-        return actions.approve_fix(con, _role(request), body.get("fix_id"), body.get("expected_hash"), _run())
+        role = _role(request)
+        # Keep a stable session reference in the audit log, never the bearer cookie.
+        reviewer = None
+        if role == "catalogue":
+            reviewer = "ops-" + hashlib.sha256(request.cookies[COOKIE].encode()).hexdigest()[:20]
+        return actions.approve_fix(con, role, body.get("fix_id"), body.get("expected_hash"), _run(),
+                                   reviewer_session=reviewer)
     finally:
         con.close()
 

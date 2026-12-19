@@ -3,7 +3,8 @@
     uv run python -m app.demo_loop [--db data/app.db] [--query "pastel pink frames"]
 
 search (dead end) -> dead end recorded -> repair (tag, propose, publish) -> same search again.
-Nothing here calls a paid model, and the source database is never opened for writing.
+--review-close inspects a q08 copy and only publishes the explicitly selected queued fix in place.
+Nothing here calls a paid model.
 """
 import argparse
 import json
@@ -12,7 +13,7 @@ import sqlite3
 import tempfile
 from pathlib import Path
 
-from app import catalog, config, deadends, fakes, repair, tagging
+from app import actions, catalog, config, deadends, fakes, repair, tagging, trace
 from app.search import Engine
 
 
@@ -158,6 +159,67 @@ def break_case_demo(db=None, query="pastel pink frames", out=print):
         con.close()
 
 
+REVIEW_FRAME = "SYN-Pe37b583c52df417c"
+
+
+def review_close(db, approve=None):
+    """Inspect q08 by default. Never substitute a different queued change."""
+    path = Path(db).resolve()
+    if path.name == "app_tagged.db" or not path.is_file():
+        raise SystemExit("Supply an existing demo copy with --db")
+    con = sqlite3.connect(path)
+    try:
+        rows = con.execute("SELECT f.id,f.payload_hash,f.new_value,d.id FROM fixes f "
+                           "JOIN dead_ends d ON f.source='dead_end:' || d.id "
+                           "WHERE f.status='queued' AND f.tier=2 AND f.field='pastel' AND f.product_id=? "
+                           "AND lower(d.query) IN ('pastel pink glasses','pastel pink frames','pastel pink')",
+                           (REVIEW_FRAME,)).fetchall()
+        if not rows:
+            print(f"[a] No queued tier-2 pastel fix for {REVIEW_FRAME}.")
+            print("[b] Nothing approved.")
+            for de_id, in con.execute("SELECT id FROM dead_ends WHERE lower(query) IN "
+                                      "('pastel pink glasses','pastel pink frames','pastel pink')"):
+                de = deadends._de(con, de_id)
+                before = deadends.snapshot(con, de)["count"]
+                after = deadends.snapshot(con, de)["count"]
+                print(f"[c] Dead end #{de_id} exact {before} -> {after} (no change), stored status {de['status']}.")
+                print("    No recovery under _recovered.")
+            print("[d] No new regression case.")
+            print("[e] Staging skipped because no fix was approved.")
+            return 1
+        for fid, _, value, de_id in rows:
+            print(f"[a] Dead end #{de_id}, queued tier-2 fix #{fid}, {REVIEW_FRAME} pastel={value}")
+        selected = next((row for row in rows if row[0] == approve), None)
+        if not selected:
+            print("[b] Nothing approved. Supply --approve with a listed fix id.")
+            return 1
+        fid, expected, _, _ = selected
+        session = "cli-" + trace.new_run_id()
+        result = actions.approve_fix(con, "catalogue", fid, expected, session, reviewer_session=session)
+        print(f"[b] Reviewer {session}, fix #{fid} {result['outcome']}")
+        if result["outcome"] != "published":
+            print(result["reasons"])
+            return 1
+        review = result["review"]
+        print(f"[c] Replay exact {review['before']['count']} -> {review['after']['count']}, status {review['status']}")
+        case = next((c for c in review["cases"] if c["product_id"] == REVIEW_FRAME), None)
+        if not case:
+            print("[d] No new regression case for this frame.")
+            print("[e] Staging skipped.")
+            return 1
+        key = "case:search:%d" % case["case_id"]
+        print(f"[d] {key} passed={case['passed']}")
+        before = deadends.fingerprint(con)
+        ok, bad, _ = actions.stage_and_check(con, {"product_id": REVIEW_FRAME, "field": "pastel",
+                                                   "new_value": "0.2"}, "staging")
+        after = deadends.fingerprint(con)
+        print(f"[e] {REVIEW_FRAME} pastel=0.2 staging {'PASS' if ok else 'REJECT'}, failing checks {bad}")
+        print(f"    Catalogue fingerprint {before} -> {after} ({'unchanged' if before == after else 'CHANGED'})")
+        return 0 if case["passed"] and not ok and key in bad and before == after else 1
+    finally:
+        con.close()
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--reset", nargs="?", const="data/demo_live.db", metavar="PATH",
@@ -167,10 +229,18 @@ def main(argv=None):
                          "with the autopilot repairing new dead ends live")
     ap.add_argument("--break-case", action="store_true",
                     help="stage a correction that contradicts a just-activated case and show staging refuse it")
+    ap.add_argument("--review-close", action="store_true", help="inspect or approve the q08 fix on a demo copy")
+    ap.add_argument("--approve", type=int, metavar="FIX_ID")
     ap.add_argument("--db", default=None)
     ap.add_argument("--query", default="pastel pink frames")
     ap.add_argument("--make-demo-copy", metavar="PATH", help="write a marked demo copy of --db and stop")
     a = ap.parse_args(argv)
+    if a.review_close:
+        if not a.db:
+            ap.error("--review-close requires --db pointing to a copy")
+        return review_close(a.db, a.approve)
+    if a.approve is not None:
+        ap.error("--approve requires --review-close")
     if a.break_case:
         return break_case_demo(a.db, a.query)
     a.db = a.db or "data/app.db"

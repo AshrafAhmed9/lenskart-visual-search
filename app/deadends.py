@@ -82,16 +82,12 @@ def _de(con, de_id):
     return d
 
 
-def replay(con, de):
-    """Run the shopper's whole request again through Engine.search. -> (ok, summary) or (None, None) for an
-    in-memory database. ok means results came back, nothing was relaxed and nothing needs clarifying."""
-    f = actions.db_file(con)
-    if not f:
-        return None, None
-    from app.search import Engine
+def replay(con, de, eng=None):
+    """Replay the full request on the supplied catalogue, including in-memory staging copies."""
+    eng = eng or checks._engine(con)
     req = de["cond"].get("request") or {"text": de["query"]}
-    r = Engine(f).search(req.get("text") or de["query"], req.get("shopper_id"), req.get("face_shape"),
-                         req.get("size"), req.get("rx"), trace_on=False)
+    r = eng.search(req.get("text") or de["query"], req.get("shopper_id"), req.get("face_shape"),
+                   req.get("size"), req.get("rx"), trace_on=False)
     ok = bool(r["results"]) and not r["no_match"] and not r["relaxed"] and not r["clarify"]
     return ok, {"exact_count": r.get("exact_count", 0) if ok else 0,
                 "results": len(r["results"]), "no_match": r["no_match"], "relaxed": r["relaxed"] is not None,
@@ -267,15 +263,14 @@ def _cost(con, run_id):
                        .fetchone()[0] or 0.0), 6) if actions._has(con, "traces") else 0.0
 
 
-def _matches(con, de, ids):
+def _matches(con, de, ids, eng=None):
     # A replay can drop an unchecked condition, so keep the strict count as an upper bound.
     result = {"count": len(ids), "ids": ids[:10]}
-    _, rp = replay(con, de)
-    if rp is not None:
-        result["replay"] = rp
-        result["count"] = min(len(ids), rp["exact_count"])
-        if result["count"] < len(ids):
-            result["ids"] = [pid for pid in rp["frames"] if pid in ids][:result["count"]]
+    _, rp = replay(con, de, eng)
+    result["replay"] = rp
+    result["count"] = min(len(ids), rp["exact_count"])
+    if result["count"] < len(ids):
+        result["ids"] = [pid for pid in rp["frames"] if pid in ids][:result["count"]]
     return result
 
 
@@ -386,7 +381,7 @@ def _finish(con, de, run_id, status, why, before, after, outcomes, batch, unfixa
     con.commit()
     cases = []
     if status == "fixed":
-        cases = _activate_cases(con, de, report["published"], after["ids"])
+        cases = _activate_cases(con, de, report["published"], after["replay"]["frames"])
         for c in cases:
             emit("case", c)
     emit("verdict", {"status": status, "simulated": bool(simulated), "why": why, "cost_usd": report["cost_usd"], "seconds": report["seconds"]})
@@ -394,23 +389,22 @@ def _finish(con, de, run_id, status, why, before, after, outcomes, batch, unfixa
             "cases": cases}
 
 
-def _activate_cases(con, de, published, after_ids):
+def _activate_cases(con, de, published, after_ids, *, commit=True):
     """A fixed dead end protects itself. The expected frames are the repaired frames that actually appeared in a
     replay of the shopper's whole request (not the strict candidates, which ignore size, face shape and rx). Each
     new case is run once straight away; one that fails is left `open` instead of blocking later publishes.
     -> [{case_id, product_id, passed}]"""
-    checks.init(con)
     note = "dead_end:%d" % de["id"]
     have = {r[0] for r in con.execute("SELECT product_id FROM search_cases WHERE note=? AND status IN ('active','open')",
                                       (note,))}
-    ok, rp = replay(con, de)
-    if ok is False:
-        return []  # the whole request still fails, so there is nothing true to protect
-    appeared = rp["frames"] if rp else list(after_ids)  # an in-memory database cannot replay: strict ids instead
+    eng = checks._engine(con)
+    ok, rp = replay(con, de, eng)
+    if not ok:
+        return []
+    appeared = [pid for pid in rp["frames"] if pid in after_ids]
     want = [o for o in published if o["product_id"] in appeared]
     if not want and published and appeared:
         want = [{"product_id": appeared[0], "fix_id": published[0]["fix_id"]}]  # the repair worked, a neighbour shows it
-    eng = checks._engine(con)
     out = []
     for o in want:
         if o["product_id"] in have:
@@ -426,51 +420,56 @@ def _activate_cases(con, de, published, after_ids):
         con.execute("UPDATE search_cases SET last_result=?, last_run=?, status=? WHERE id=?",
                     (int(passed), time.time(), "active" if passed else "open", case["id"]))
         out.append({"case_id": case["id"], "product_id": o["product_id"], "passed": passed})
-    con.commit()
+    if commit:
+        con.commit()
     return out
 
 
-def recheck(con, de_id):
-    """After an approval or a rollback: does the original search still succeed? Updates status."""
-    init(con)
-    de = _de(con, de_id)
-    if de is None:
-        return None
-    ix = rank.Index(con)
-    ids = strict_ids(ix, de["cond"]["must"], de["cond"]["avoid"])
-    if ids and de["status"] in ("still_open", "open", "not_recovered"):
-        after = _matches(con, de, ids)
-        before = json.loads(de["before"] or "{}").get("count", 0)
-        if not _recovered(before, after["count"]):
-            con.execute("UPDATE dead_ends SET status='not_recovered', after=?, updated=?, note=? WHERE id=?",
-                        (json.dumps(after), time.time(), "exact matches: %d before, %d after" % (before, after["count"]),
-                         de_id))
-            con.commit()
-            return "not_recovered"
-        pub = [dict(zip(("product_id", "fix_id"), r)) for r in con.execute(
-            "SELECT product_id,id FROM fixes WHERE source=? AND status='published'", ("dead_end:%d" % de_id,))]
-        con.execute("UPDATE dead_ends SET status='fixed', after=?, updated=?, note=? WHERE id=?",
-                    (json.dumps(after), time.time(),
-                     "fixed after a reviewer approved the queued fixes", de_id))
-        con.commit()
-        _activate_cases(con, de, pub, ids)
-        return "fixed"
-    if not ids and de["status"] == "fixed":
-        con.execute("UPDATE dead_ends SET status='open', after=?, updated=?, note=? WHERE id=?",
-                    (json.dumps({"count": 0, "ids": []}), time.time(), "a fix was rolled back, dead end is open again",
-                     de_id))
-        con.commit()
-        return "open"
-    return de["status"]
+def for_source(con, source):
+    if isinstance(source, str) and source.startswith("dead_end:"):
+        try:
+            de_id = int(source.split(":", 1)[1])
+        except ValueError:
+            return None
+        return _de(con, de_id)
+
+
+def snapshot(con, de):
+    eng = checks._engine(con)
+    ids = strict_ids(eng.index, de["cond"]["must"], de["cond"]["avoid"])
+    return _matches(con, de, ids, eng)
+
+
+def review_close(con, de, before, fix):
+    """Credit only the change observed across this approval, even on an older repair record."""
+    after = snapshot(con, de)
+    old, new = before["count"], after["count"]
+    recovered = _recovered(old, new)
+    baseline = json.loads(de["before"] or "{}").get("count", old)
+    still_fixed = de["status"] == "fixed" and _recovered(baseline, new)
+    status = "fixed" if recovered or still_fixed else "not_recovered"
+    cases = []
+    if recovered:
+        published = [{"product_id": fix["product_id"], "fix_id": fix["id"]}]
+        added = [pid for pid in after["replay"]["frames"] if pid not in before["ids"]]
+        cases = _activate_cases(con, de, published, added, commit=False)
+    note = "reviewed fix %d, exact matches: %d before, %d after" % (fix["id"], old, new)
+    con.execute("UPDATE dead_ends SET status=?, before=COALESCE(before,?), after=?, updated=?, note=? WHERE id=?",
+                (status, json.dumps(before), json.dumps(after), time.time(), note, de["id"]))
+    return {"id": de["id"], "status": status, "before": before, "after": after, "cases": cases}
 
 
 def recheck_for_source(con, source):
-    if isinstance(source, str) and source.startswith("dead_end:"):
-        try:
-            return recheck(con, int(source.split(":", 1)[1]))
-        except ValueError:
-            return None
-    return None
+    """Reopen a recovered search if rollback removes the improvement."""
+    de = for_source(con, source)
+    if not de or de["status"] != "fixed":
+        return
+    after = snapshot(con, de)
+    baseline = json.loads(de["before"] or "{}").get("count", 0)
+    if not _recovered(baseline, after["count"]):
+        con.execute("UPDATE dead_ends SET status='open', after=?, updated=?, note=? WHERE id=?",
+                    (json.dumps(after), time.time(), "a fix was rolled back, dead end is open again", de["id"]))
+        con.commit()
 
 
 def make_llm(db_path, run_id, live=False):

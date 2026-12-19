@@ -35,12 +35,55 @@ def make_demo_copy(src, dst):
     return dst
 
 
+RESET_QUERY = "translucent red cat eye frames"
+RESET_TABLES = ("dead_ends", "search_cases", "fixes", "actions", "regression_cases", "tag_candidates", "traces")
+
+
+def reset(src="data/app_tagged.db", dst="data/demo_live.db", query=RESET_QUERY):
+    """A fresh demo copy of the tagged database with one open dead end, ready for a live repair.
+    The copy is wiped of earlier dead ends, fixes and traces. Frames that match the query's catalogue fields lose
+    their photo tags, so the repair has real frames to tag. Nothing here calls a model."""
+    for ext in ("", "-wal", "-shm", ".candidates.db"):
+        Path(dst + ext).unlink(missing_ok=True)
+    make_demo_copy(src, dst)
+    con = sqlite3.connect(dst)
+    for t in RESET_TABLES:
+        if con.execute("SELECT 1 FROM sqlite_master WHERE name=?", (t,)).fetchone():
+            con.execute("DELETE FROM %s" % t)
+    con.execute("DELETE FROM edges WHERE rel='corrected_to'")
+    n = con.execute("DELETE FROM tags WHERE product_id IN (SELECT product_id FROM products "
+                    "WHERE color='red' AND shape='cat eye')").rowcount
+    con.commit()
+    con.close()
+    for _ in range(4):  # also drop the tags of frames that already answer the query by photo, so it truly fails
+        r = Engine(dst).search(query, trace_on=False)
+        if r["no_match"] or not r["results"]:
+            break
+        con = sqlite3.connect(dst)
+        ids = [c["product_id"] for c in r["results"]]
+        n += con.execute("DELETE FROM tags WHERE product_id IN (%s)" % ",".join("?" * len(ids)), ids).rowcount
+        con.commit()
+        con.close()
+    Engine(dst).search(query, trace_on=True)  # records the dead end
+    con = sqlite3.connect(dst)
+    de = con.execute("SELECT id,reason,status FROM dead_ends").fetchall()
+    con.close()
+    print("reset %s from %s: %d tag rows removed, dead ends: %s" % (dst, src, n, de))
+    print("live repair: uv run python -m app.repair --db %s --dead-ends --live --id %d" % (dst, de[0][0]))
+    return dst, de
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
+    ap.add_argument("--reset", nargs="?", const="data/demo_live.db", metavar="PATH",
+                    help="fresh demo copy of data/app_tagged.db with one open dead end, then stop")
     ap.add_argument("--db", default="data/app.db")
     ap.add_argument("--query", default="pastel pink frames")
     ap.add_argument("--make-demo-copy", metavar="PATH", help="write a marked demo copy of --db and stop")
     a = ap.parse_args(argv)
+    if a.reset:
+        _, de = reset(dst=a.reset)
+        return 0 if len(de) == 1 else 1
     if a.make_demo_copy:
         print(make_demo_copy(a.db, a.make_demo_copy))
         return 0

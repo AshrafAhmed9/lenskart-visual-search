@@ -49,6 +49,15 @@ All from 755 frames with a front photo, tagged by Claude Haiku 5.5 on Bedrock.
 
 - Catalogue colour against the same labels is worse than the photo: 10/40 on test, against 23/39 for the photo tags.
 - One real repair on a copy of the database, 5 frames, real tagger and guard: "translucent red cat eye frames" went from 0 matching frames to 2. 4 fixes published, $0.010, 21 seconds.
+- Blind judging of search results, 13 look and style queries, top 5 per system, each frame judged yes, no or unsure from its photos (95% Wilson intervals, newest answer wins). There is one judge, the builder, who didn't know which system returned a frame. The three systems are ours, a catalogue filter and a keyword search.
+
+  | system | success (4+ of top 5 judged yes) | precision@5 | returned nothing |
+  |---|---|---|---|
+  | ours | 8/13 (0.36 to 0.82) | 40/42 (0.84 to 0.99) | 3/13 |
+  | filter | 4/13 (0.13 to 0.58) | 29/45 (0.50 to 0.77) | 4/13 |
+  | keyword | 5/13 (0.18 to 0.65) | 35/54 (0.52 to 0.76) | 2/13 |
+
+  The success intervals overlap, so 13 queries can't separate the systems on that measure. The precision intervals don't overlap: ours is far higher. No answer was "unsure". Three frames (1 filter, 2 keyword) were left unjudged because the catalogue has no photos for that product.
 - Parser: the deterministic parser got 28/28 expected conditions on 10 messy requests. Nova Lite got 20/28, taking about 1 second and $0.00007 a query. The deterministic parser stays the default.
 - Catalogue-scored eval on the tagged database: 14 of 16. The two misses are catalogue errors (a "gunmetal" round frame that is black, pink frames listed as "transparent"), found by looking at the photos.
 

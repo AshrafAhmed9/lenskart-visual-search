@@ -27,7 +27,15 @@ OPENAI_URL = "https://api.openai.com/v1/responses"
 PRICES = {
     "gpt-6-luna": (0.10, 0.50),
     "claude-haiku-5-5": (0.10, 0.50),
+    # Bedrock, us-east-1, on-demand. Source: AWS Price List API (pricing get-products,
+    # AmazonBedrock / AmazonBedrockFoundationModels), fetched 2026-12-19. Nova is per 1K tokens x 1000.
+    "us.amazon.nova-lite-v1:0": (0.06, 0.24),    # Nova Lite: 0.00006 / 0.00024 per 1K
+    "global.anthropic.claude-haiku-5-5": (0.10, 0.50),  # Claude Haiku 5.5 global standard
+    "us.amazon.nova-pro-v1:0": (0.80, 3.20),     # Nova Pro (Price List API, USE1-NovaPro-input/output-tokens, per 1K x 1000)
 }
+BEDROCK_CAP_USD = 1.0
+BEDROCK_ACCOUNT = "866300845120"
+BEDROCK_REGION = "us-east-1"
 # Reasoning effort sent to gpt-6-luna. The model page lists none/low/medium/...;
 # default is medium, which bills hidden reasoning tokens as output.
 REASONING_EFFORT = "low"
@@ -131,6 +139,23 @@ class LLM:
             body = {}
         return r.status_code, body, retry_after
 
+    _transport_errors = (httpx.TimeoutException, httpx.TransportError)
+
+    def _payload(self, model, system, user_text, images, schema, schema_name, max_output_tokens):
+        content = [{"type": "input_text", "text": user_text}] + list(images)
+        return {
+            "model": model,
+            "input": [{"role": "system", "content": [{"type": "input_text", "text": system}]},
+                      {"role": "user", "content": content}],
+            "text": {"format": {"type": "json_schema", "name": schema_name, "schema": schema, "strict": True}},
+            "reasoning": {"effort": REASONING_EFFORT},
+            "max_output_tokens": max_output_tokens,
+            "store": False,
+        }
+
+    def _text(self, body):
+        return _output_text(body)
+
     def call_json(self, step: str, model: str, system: str, user_text: str, images,
                   schema: dict, schema_name: str = "out", ref: str = "", max_output_tokens: int = 2000) -> dict:
         """One structured call. Returns the parsed JSON object. Raises SpendCapError,
@@ -140,16 +165,7 @@ class LLM:
             raise ValueError(f"no price for model {model}")
         if self.spend() >= self.cap:
             raise SpendCapError(f"spend cap ${self.cap:.2f} reached")
-        content = [{"type": "input_text", "text": user_text}] + list(images)
-        payload = {
-            "model": model,
-            "input": [{"role": "system", "content": [{"type": "input_text", "text": system}]},
-                      {"role": "user", "content": content}],
-            "text": {"format": {"type": "json_schema", "name": schema_name, "schema": schema, "strict": True}},
-            "reasoning": {"effort": REASONING_EFFORT},
-            "max_output_tokens": max_output_tokens,
-            "store": False,
-        }
+        payload = self._payload(model, system, user_text, images, schema, schema_name, max_output_tokens)
         t0 = time.monotonic()
         attempts, status, body = 0, "error", {}
         while attempts < self.max_attempts:
@@ -158,7 +174,7 @@ class LLM:
                 code, body, retry_after = self._post(payload)
             except MissingKeyError:
                 raise
-            except (httpx.TimeoutException, httpx.TransportError):
+            except self._transport_errors:
                 code, body, retry_after = 599, {}, None
             if code == 200:
                 status = "ok"
@@ -180,7 +196,7 @@ class LLM:
         if status != "ok":
             self._log(step, ref, model, 0, 0, 0.0, latency, status, attempts)
             raise LLMError(f"{model} call failed: {status}")
-        text = _output_text(body)
+        text = self._text(body)
         try:
             obj = json.loads(text)
             if not isinstance(obj, dict):
@@ -203,3 +219,85 @@ def _output_text(body: dict) -> str:
                 if c.get("type") == "refusal":
                     return ""
     return ""
+
+
+# ---------------------------------------------------------------- Bedrock
+def bedrock_client(profile=None, region=BEDROCK_REGION, timeout=60.0):
+    """boto3 bedrock-runtime client pinned to a named profile (AWS_PROFILE_NAME, default 'hackathon').
+    Never falls back to the default profile. Refuses any account except the hackathon one."""
+    import boto3
+    from botocore.config import Config
+    name = profile or os.environ.get("AWS_PROFILE_NAME") or "hackathon"
+    sess = boto3.Session(profile_name=name, region_name=region)
+    acct = sess.client("sts").get_caller_identity()["Account"]
+    if acct != os.environ.get("AWS_ACCOUNT_ID", BEDROCK_ACCOUNT):
+        raise MissingKeyError("wrong AWS account for profile %s" % name)
+    return sess.client("bedrock-runtime", config=Config(read_timeout=timeout, connect_timeout=10,
+                                                         retries={"max_attempts": 1}))
+
+
+def split_data_url(url):
+    head, _, b64 = url.partition(",")
+    mime = head.split(";")[0].removeprefix("data:")
+    return mime.split("/")[-1].replace("jpg", "jpeg"), base64.b64decode(b64)
+
+
+def converse_forced(client, model, system, user_text, images, schema, name, max_tokens):
+    """One Converse call that must answer through a single tool whose input schema is `schema`.
+    -> (http-like code, body with usage.input_tokens/output_tokens and output_text)."""
+    from botocore.exceptions import ClientError, ReadTimeoutError, EndpointConnectionError
+    content = [{"text": user_text}]
+    for im in images:
+        fmt, raw = split_data_url(im["image_url"])
+        content.append({"image": {"format": fmt, "source": {"bytes": raw}}})
+    try:
+        r = client.converse(
+            modelId=model, system=[{"text": system}],
+            messages=[{"role": "user", "content": content}],
+            toolConfig={"tools": [{"toolSpec": {"name": name, "description": "Return the answer.",
+                                                "inputSchema": {"json": schema},
+                                                **({} if "nova" in model else {"strict": True})}}],
+                        "toolChoice": {"tool": {"name": name}}},
+            inferenceConfig={"maxTokens": max_tokens, **({"temperature": 0} if "nova" in model else {})})
+    except ClientError as e:
+        err = e.response.get("Error", {})
+        code = e.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 500)
+        return code, {"error": "%s: %s" % (err.get("Code"), str(err.get("Message"))[:300])}, None
+    except (ReadTimeoutError, EndpointConnectionError):
+        return 599, {}, None
+    text = ""
+    for b in r["output"]["message"]["content"]:
+        if "toolUse" in b:
+            text = json.dumps(b["toolUse"]["input"])
+    u = r.get("usage") or {}
+    return 200, {"output_text": text, "usage": {"input_tokens": u.get("inputTokens", 0),
+                                                "output_tokens": u.get("outputTokens", 0)}}, None
+
+
+class BedrockLLM(LLM):
+    """Same interface, retries, traces and cap as LLM, over the Bedrock Converse API."""
+
+    def __init__(self, *a, client=None, cap=BEDROCK_CAP_USD, **kw):
+        super().__init__(*a, cap=cap, **kw)
+        self._client = client
+        self.last_error = ""
+        self._post = self._converse_post
+
+    def _converse_post(self, payload):
+        if self._client is None:
+            self._client = bedrock_client(timeout=self.timeout)
+        code, body, ra = converse_forced(self._client, **payload)
+        if code != 200:
+            self.last_error = body.get("error", "")
+        return code, body, ra
+
+    def _payload(self, model, system, user_text, images, schema, schema_name, max_output_tokens):
+        return {"model": model, "system": system, "user_text": user_text, "images": list(images),
+                "schema": schema, "name": schema_name, "max_tokens": max_output_tokens}
+
+
+def make_llm(db_path=DEFAULT_DB, **kw):
+    """LLM_PROVIDER=bedrock picks Bedrock; anything else is OpenAI."""
+    if os.environ.get("LLM_PROVIDER", "openai") == "bedrock":
+        return BedrockLLM(db_path, **kw)
+    return LLM(db_path, **kw)

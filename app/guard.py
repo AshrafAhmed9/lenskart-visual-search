@@ -15,9 +15,11 @@ import time
 
 import httpx
 
-from app.llm import PRICES, SPEND_CAP_USD, TRACES_SQL, cost_usd, load_key
+from app.llm import BEDROCK_CAP_USD, PRICES, SPEND_CAP_USD, TRACES_SQL, bedrock_client, converse_forced, MissingKeyError, cost_usd, load_key
 
 MODEL = "claude-haiku-5-5"
+# LLM_PROVIDER=bedrock: use a model from a different provider than the tagger (Claude tags, Nova guards).
+BEDROCK_MODEL = os.environ.get("GUARD_BEDROCK_MODEL", "us.amazon.nova-pro-v1:0")
 URL = "https://api.anthropic.com/v1/messages"
 VERSION = "2023-06-01"
 RISKS = ("low", "medium", "high")
@@ -62,6 +64,24 @@ class Guard:
     def __init__(self, db_path=None, post=None, api_key=None, timeout=8.0, run_id="", cap=SPEND_CAP_USD):
         self.db_path, self.post, self.timeout, self.run_id, self.cap = db_path, post, timeout, run_id, cap
         self._key = api_key
+        self.bedrock = os.environ.get("LLM_PROVIDER") == "bedrock"
+        self.model = BEDROCK_MODEL if self.bedrock else MODEL
+        if self.bedrock and cap == SPEND_CAP_USD:
+            self.cap = BEDROCK_CAP_USD
+        self._client = None
+
+    def _bedrock(self, payload):
+        """Same (code, body) shape as the Anthropic path; the verdict comes back as a forced tool call."""
+        if self._client is None:
+            self._client = bedrock_client(timeout=self.timeout)
+        schema = OUTPUT_FORMAT["schema"]
+        code, body, _ = converse_forced(self._client, self.model, payload["system"],
+                                        payload["messages"][0]["content"], [], schema, "verdict", payload["max_tokens"])
+        if code != 200:
+            return code, body
+        return 200, {"content": [{"type": "text", "text": body["output_text"]}],
+                     "usage": {"input_tokens": body["usage"]["input_tokens"],
+                               "output_tokens": body["usage"]["output_tokens"]}}
 
     def _http(self, payload):
         key = self._key or load_key("ANTHROPIC_API_KEY")
@@ -83,8 +103,8 @@ class Guard:
             con.execute(TRACES_SQL)
             con.execute("INSERT INTO traces (run_id,step,ref,model,input_tokens,output_tokens,cost_usd,latency_ms,"
                         "status,attempts,ts) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                        (self.run_id, "guard", "", MODEL, tin, tout,
-                         cost_usd(MODEL, tin, tout) if status == "ok" else 0.0, latency_ms, status, 1, time.time()))
+                        (self.run_id, "guard", "", self.model, tin, tout,
+                         cost_usd(self.model, tin, tout) if status == "ok" else 0.0, latency_ms, status, 1, time.time()))
             con.commit()
             con.close()
         except sqlite3.Error:
@@ -109,16 +129,16 @@ class Guard:
         if self._spent() >= self.cap:
             return {**down, "reason": "spend cap reached"}
         data = json.dumps({"change": change, "evidence": evidence}, ensure_ascii=True, default=str)
-        payload = {"model": MODEL, "max_tokens": 200, "system": SYSTEM, "output_config": {"format": OUTPUT_FORMAT},
+        payload = {"model": self.model, "max_tokens": 200, "system": SYSTEM, "output_config": {"format": OUTPUT_FORMAT},
                    "messages": [{"role": "user", "content": "<data>%s</data>" % data}]}
         t0 = time.monotonic()
         try:
-            code, body = (self.post or self._http)(payload)
+            code, body = (self.post or (self._bedrock if self.bedrock else self._http))(payload)
             if code != 200:
                 raise GuardUnavailable("http %s" % code)
             text = "".join(b.get("text", "") for b in body.get("content") or [] if b.get("type") == "text")
             verdict = parse_verdict(text)
-        except GuardUnavailable as e:
+        except (GuardUnavailable, MissingKeyError) as e:
             self._log("unavailable", 0, 0, int((time.monotonic() - t0) * 1000))
             return {**down, "reason": str(e)}
         except (httpx.HTTPError, ValueError, TypeError, AttributeError, KeyError):

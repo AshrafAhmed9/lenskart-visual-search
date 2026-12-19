@@ -10,6 +10,8 @@ dependencies = [
     "scipy>=1.18.1",
     "onnxruntime>=1.32.0",
     "python-multipart>=0.0.37",
+    "boto3",
+    "botocore[crt]",
 ]
 
 [dependency-groups]

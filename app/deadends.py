@@ -165,7 +165,9 @@ def pick_candidates(con, ix, must, avoid, query):
             continue
         pid = ix.ids[i]
         traits = {FIXABLE[c["field"]] for c in unknown}
-        if not near_miss and traits and all(_examined(con, pid, t) for t in traits):
+        disputed = {FIXABLE[c["field"]] for c, _ in false_states if near_miss and c["field"] in FIXABLE}
+        target_traits = traits | disputed
+        if target_traits and all(_examined(con, pid, t) for t in target_traits):
             examined.append(i)
         elif near_miss or not any(_has_photo_tag(con, pid, t) for t in traits):
             fresh.append(i)

@@ -166,6 +166,13 @@ def test_photo_near_miss_is_rechecked_but_confident_mismatch_is_not(con):
     ix = rank.Index(con)
     fresh, _, _ = deadends.pick_candidates(con, ix, must, [], "blue frames")
     assert "P2" in [ix.ids[i] for i in fresh]
+    deadends.init(con)
+    con.execute("INSERT INTO tag_candidates (product_id,trait,value,confidence,source,evidence,model,image_hash,"
+                "needs_review,created_at,simulated) VALUES ('P2','colour','green',0.95,'vision_two_view','{}','m','h',0,0,1)")
+    con.commit()
+    fresh, examined, _ = deadends.pick_candidates(con, ix, must, [], "blue frames")
+    assert "P2" not in [ix.ids[i] for i in fresh]
+    assert "P2" in [ix.ids[i] for i in examined]
     # A frame with no disputed photo evidence cannot bypass a hard mismatch.
     must = [{"field": "colour", "values": ["purple"]}]
     fresh, _, _ = deadends.pick_candidates(con, ix, must, [], "purple frames")
@@ -185,6 +192,24 @@ def test_guard_repair_reserve_blocks_call_before_spend(tmp_path):
     g.repair_budget = 0.05
     result = g.check({"field": "colour"}, {})
     assert result["available"] is False and "budget reserve" in result["reason"]
+    assert calls == []
+
+
+def test_tagger_repair_reserve_blocks_call_before_spend(tmp_path):
+    db = str(tmp_path / "tagger-budget.db")
+    con = sqlite3.connect(db)
+    con.execute(llm_mod.TRACES_SQL)
+    con.execute("INSERT INTO traces (run_id,step,cost_usd,ts) VALUES ('dead-end-prev','tag',0.02,?)", (time.time(),))
+    con.commit()
+    con.close()
+    calls = []
+    model = llm_mod.LLM(db_path=db, run_id="dead-end-next", post=lambda payload: calls.append(payload))
+    model.repair_budget = 0.05
+    try:
+        model.call_json("tag", "claude-haiku-5-5", "system", "request", [], {}, max_output_tokens=10)
+        assert False, "call should stop at the repair budget reserve"
+    except llm_mod.SpendCapError:
+        pass
     assert calls == []
 
 

@@ -3,7 +3,7 @@ import os
 import threading
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
 
@@ -165,6 +165,41 @@ def api_search(q: SearchIn):
     if q.face_shape is not None and q.face_shape.lower() not in ("round", "square", "oval", "heart", "oblong"):
         raise HTTPException(422, "bad face_shape")
     return engine().search(text, _shopper(q.shopper_id), q.face_shape, q.size, q.rx)
+
+
+@app.post("/api/search/photo")
+async def api_search_photo(file: UploadFile = File(...), text: str = Form(""), shopper_id: str | None = Form(None),
+                           face_shape: str | None = Form(None), size: str | None = Form(None),
+                           rx: str | None = Form(None)):
+    from starlette.concurrency import run_in_threadpool
+    from app import embed
+    text = text.strip()
+    if len(text) > 500:
+        raise HTTPException(422, "text must be at most 500 characters")
+    if size not in (None, "", "small", "medium", "large"):
+        raise HTTPException(422, "size must be small, medium or large")
+    if face_shape and face_shape.lower() not in ("round", "square", "oval", "heart", "oblong"):
+        raise HTTPException(422, "bad face_shape")
+    try:
+        rxd = json.loads(rx) if rx else None
+        if rxd is not None and not isinstance(rxd, dict):
+            raise ValueError
+    except ValueError:
+        raise HTTPException(422, "rx must be a JSON object")
+    data = await file.read(embed.MAX_BYTES + 1)
+    if not embed.available():
+        raise HTTPException(503, "Photo search is not available on this server (image model missing). "
+                                 "Text search still works.")
+    try:
+        img = embed.decode_upload(data)
+    except embed.PhotoError as e:
+        raise HTTPException(422, str(e))
+    eng = engine()
+    try:
+        return await run_in_threadpool(lambda: eng.search(text, _shopper(shopper_id), face_shape or None,
+                                                          size or None, rxd, photo=img))
+    except RuntimeError as e:
+        raise HTTPException(503, f"Photo search is not available right now. Text search still works. ({e})")
 
 
 @app.post("/api/feedback")

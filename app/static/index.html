@@ -13,6 +13,8 @@ button.ghost{background:#fff;color:#1d3557;border:1px solid #1d3557;padding:6px 
 details.opts{margin:10px 0}summary{cursor:pointer;color:#1d3557}
 .row{display:flex;flex-wrap:wrap;gap:10px;margin-top:8px}label{font-size:14px;display:flex;flex-direction:column;gap:3px}
 select,input.n{padding:8px;font-size:15px;border:1px solid #bbb;border-radius:6px;width:110px}
+.photo{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:10px 0}.up{font-size:14px;color:#1d3557}
+.up input{display:block;margin-top:4px;max-width:260px}#prev{height:56px;border:1px solid #ddd;border-radius:6px;background:#fff}
 #note{margin:14px 0;padding:10px 12px;border-radius:8px;background:#fff3cd;display:none}
 #meta{color:#555;font-size:14px;margin:8px 0}
 #grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
@@ -28,7 +30,9 @@ a.t{color:#1d3557;cursor:pointer;text-decoration:underline}
 <main>
 <h1>Describe the glasses you want</h1>
 <p class="sub">Say it in your own words. You can include what you do not want, for example &ldquo;not black&rdquo;.</p>
-<form id="f"><input type="text" id="q" placeholder="thin metal frames, not black, for a small face" autofocus aria-label="Describe the frames"><button>Search</button></form>
+<form id="f"><input type="text" id="q" placeholder="thin metal frames, not black, for a small face (or: like this, but clear)" autofocus aria-label="Describe the frames"><button>Search</button></form>
+<div class="photo"><label class="up">Or search with a photo of glasses<input type="file" id="pic" accept="image/jpeg,image/png,image/webp"></label>
+<img id="prev" alt="" hidden><button type="button" class="ghost" id="clr" hidden>Remove photo</button></div>
 <div class="ex" id="ex"></div>
 <details class="opts"><summary>Add your face shape, frame size or prescription (optional)</summary>
 <div class="row">
@@ -47,16 +51,23 @@ let sid=localStorage.sid||(localStorage.sid="web-"+Math.random().toString(36).sl
 let run=null;
 $("ex").innerHTML=EX.map(t=>`<a>${t}</a>`).join("");
 $("ex").onclick=e=>{if(e.target.tagName=="A"){$("q").value=e.target.textContent;go()}};
+$("pic").onchange=()=>{const f=$("pic").files[0];$("prev").hidden=$("clr").hidden=!f;if(f)$("prev").src=URL.createObjectURL(f)};
+$("clr").onclick=()=>{$("pic").value="";$("prev").hidden=$("clr").hidden=true};
 $("f").onsubmit=e=>{e.preventDefault();go()};
 const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 function rx(){const s=$("sph").value.trim(),c=$("cyl").value.trim(),a=$("axis").value.trim();
  if(!s&&!c&&!a)return null;const d={};if(s)d.sph=parseFloat(s);if(c)d.cyl=parseFloat(c);if(a)d.axis=parseFloat(a);return {right:d,left:{...d}}}
 async function go(){
- const text=$("q").value.trim();if(!text)return;
+ const text=$("q").value.trim();const file=$("pic").files[0];if(!text&&!file)return;
  $("note").style.display="none";$("meta").textContent="Searching...";$("grid").innerHTML="";$("trace").style.display="none";
  const body={text,shopper_id:sid,face_shape:$("face").value||null,size:$("size").value||null,rx:rx()};
- let r;try{const res=await fetch("/api/search",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
-  if(!res.ok){$("meta").textContent="Something went wrong ("+res.status+"). Try a shorter request.";return}r=await res.json()}
+ let r;try{let res;
+  if(file){const fd=new FormData();fd.append("file",file);fd.append("text",text);fd.append("shopper_id",sid);
+   if(body.face_shape)fd.append("face_shape",body.face_shape);if(body.size)fd.append("size",body.size);if(body.rx)fd.append("rx",JSON.stringify(body.rx));
+   res=await fetch("/api/search/photo",{method:"POST",body:fd})}
+  else res=await fetch("/api/search",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  if(!res.ok){let m="Something went wrong ("+res.status+"). Try a shorter request.";try{const j=await res.json();if(typeof j.detail=="string")m=j.detail}catch(_){}
+   $("meta").textContent="";$("note").textContent=m;$("note").style.display="block";return}r=await res.json()}
  catch(e){$("meta").textContent="Could not reach the server.";return}
  run=r.run_id;
  if(r.message){$("note").textContent=r.message;$("note").style.display="block"}

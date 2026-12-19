@@ -302,3 +302,65 @@ def test_blend_catalogue_only_is_marked_nearest(eng):
     r = eng.search("between round and square", trace_on=False)
     assert r["no_match"] and r["relaxed"]["field"] == "shape_blend"
     assert r["results"] and all(any("shape blend" in w for w in c["warnings"]) for c in r["results"])
+
+
+# ---- photo search ----
+def png_bytes(color=(200, 30, 30), size=(64, 40), fmt="PNG"):
+    import io
+    from PIL import Image
+    b = io.BytesIO()
+    Image.new("RGB", size, color).save(b, fmt)
+    return b.getvalue()
+
+
+def test_upload_decoding_limits():
+    from app import embed
+    assert embed.decode_upload(png_bytes()).size == (64, 40)
+    assert embed.decode_upload(png_bytes(fmt="JPEG")).size == (64, 40)
+    assert embed.decode_upload(png_bytes(fmt="WEBP")).size == (64, 40)
+    for bad in (b"", b"GIF89a....", b"<svg onload=alert(1)>", b"\xff\xd8\xff garbage", b"x" * (8 * 1024 * 1024 + 1)):
+        with pytest.raises(embed.PhotoError):
+            embed.decode_upload(bad)
+    big = png_bytes(size=(6000, 6000))
+    with pytest.raises(embed.PhotoError):
+        embed.decode_upload(big)
+
+
+def test_photo_similarity_is_a_score_component_and_filters_still_apply(eng, monkeypatch):
+    import numpy as np
+    from app import embed
+    n = len(eng.index)
+    emb = np.zeros((n, 4), np.float32)
+    emb[:, 0] = 1.0
+    target = eng.index.pos["P0010"]
+    emb[target] = [0, 1, 0, 0]
+    eng.index.photo_emb = emb
+    monkeypatch.setattr(embed, "embed", lambda ims: np.array([[0, 1, 0, 0]], np.float32))
+    from PIL import Image
+    img = Image.new("RGB", (8, 8))
+    r = eng.search("", photo=img, trace_on=False, k=5)
+    assert ids(r)[0] == "P0010" and r["results"][0]["components"]["photo"] == 1.0
+    assert "Looks similar to your photo" in r["results"][0]["why"]
+    # a typed avoid still removes the frame even though it is the closest look
+    colour = eng.index.traits[target]["colour"]["value"]
+    r2 = eng.search(f"not {colour}", photo=img, trace_on=False, k=40)
+    assert "P0010" not in ids(r2)
+
+
+def test_photo_api_errors_and_text_still_works(tmp_path, monkeypatch):
+    db = make_db(tmp_path)
+    monkeypatch.setenv("APP_DB", db)
+    monkeypatch.setenv("LABELS_PATH", str(tmp_path / "l.jsonl"))
+    import app.main as m
+    m = importlib.reload(m)
+    c = TestClient(m.app)
+    r = c.post("/api/search/photo", files={"file": ("a.gif", b"GIF89a123456", "image/gif")})
+    assert r.status_code in (422, 503)
+    if m.__dict__.get("embed") is None:
+        from app import embed
+        if embed.available():
+            assert r.status_code == 422 and "JPEG" in r.json()["detail"]
+    monkeypatch.setattr("app.embed.available", lambda: False)
+    r = c.post("/api/search/photo", files={"file": ("a.png", png_bytes(), "image/png")})
+    assert r.status_code == 503 and "Text search still works" in r.json()["detail"]
+    assert c.post("/api/search", json={"text": "black frames"}).status_code == 200

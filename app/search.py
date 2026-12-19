@@ -1,9 +1,10 @@
 """The search pipeline: parse, filter, rank, verify, cards. Every step is traced."""
 import sqlite3
 import threading
+import numpy as np
 import time
 
-from app import graph, parse as parser, rank, trace, verify
+from app import embed, graph, parse as parser, rank, trace, verify
 from app.catalog import DEFAULT_DB
 from app.parse import validate_rx
 
@@ -31,6 +32,20 @@ class Engine:
             self.index = rank.Index(con)
         finally:
             con.close()
+
+    def _photo_matrix(self, ix):
+        """Frame embedding matrix for this index, built on first photo search (cached on disk by image hash)."""
+        if getattr(ix, "photo_emb", None) is None:
+            with self.lock:
+                if getattr(ix, "photo_emb", None) is None:
+                    paths = {r["product_id"]: r["front_path"] for r in ix.rows if r.get("front_path")}
+                    vecs = embed.frame_embeddings(paths)
+                    d = len(next(iter(vecs.values()))) if vecs else 512
+                    m = np.zeros((len(ix), d), np.float32)
+                    for pid, v in vecs.items():
+                        m[ix.pos[pid]] = v
+                    ix.photo_emb = m
+        return ix.photo_emb
 
     def _refresh(self, con):
         if rank.signature(con) != self.index.signature:
@@ -91,7 +106,7 @@ class Engine:
 
     # -- search --------------------------------------------------------
     def search(self, text, shopper_id=None, face_shape=None, size=None, rx=None, k=TOP, trace_on=True,
-               run_id=None, known_ids=None):
+               run_id=None, known_ids=None, photo=None):
         t_all = time.perf_counter()
         run_id = run_id or trace.new_run_id()
         con = _con(self.db_path)
@@ -105,6 +120,14 @@ class Engine:
         try:
             self._refresh(con)
             ix = self.index
+            t0 = time.perf_counter()
+            photo_vec = None
+            if photo is not None:  # PIL image, already decoded by embed.decode_upload
+                t0 = time.perf_counter()
+                self._photo_matrix(ix)
+                photo_vec = embed.embed([photo])[0]
+                log("photo_embed", {"model": embed.MODEL_NAME, "size": list(photo.size)},
+                    {"dim": int(photo_vec.shape[0])}, t0, "ok")
             t0 = time.perf_counter()
             p = parser.parse(text, self.llm)
             log("parse", {"text": text}, {k_: p[k_] for k_ in ("must", "prefer", "avoid", "face_shape", "rx",
@@ -150,7 +173,8 @@ class Engine:
 
             def run(m, a, pr):
                 t1 = time.perf_counter()
-                ranked = ix.rank(m, pr, a, qtok, face, fvec if face else None, size, rxv, memory, excluded, POOL)
+                ranked = ix.rank(m, pr, a, qtok, face, fvec if face else None, size, rxv, memory, excluded, POOL,
+                                 photo_vec=photo_vec)
                 return ranked, t1
 
             t0 = time.perf_counter()
@@ -236,6 +260,8 @@ class Engine:
             why.append("Small lens and full rim suit a strong minus prescription")
         elif comp["rx"] < -0.1:
             why.append("Large lens or thin rim is less ideal for a strong minus prescription")
+        if comp.get("photo", 0) >= 0.6:
+            why.append("Looks similar to your photo")
         if comp["memory"] > 0.1:
             why.append("Similar to frames you liked")
         elif comp["memory"] < -0.1:

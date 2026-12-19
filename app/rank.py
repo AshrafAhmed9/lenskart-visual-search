@@ -1,6 +1,6 @@
 """Filter on must/avoid, then a weighted score. Arrays are built once at startup.
 
-score = 3.0*look + 1.5*memory + 1.0*face + 1.0*size + 1.0*rx + 0.3*lex + 0.1*pop
+score = 3.0*photo (photo searches only) + 3.0*look + 1.5*memory + 1.0*face + 1.0*size + 1.0*rx + 0.3*lex + 0.1*pop
   look   shape wishes use overlap 1 - 0.5*sum|target - frame weights| (blend 1.0, pure shape 0.5).
          Mean over must and prefer conditions: must = trust in the tag (catalogue 0.6, photo = its
          confidence, correction 1.0); prefer = degree of match (shape blends use the shape weights,
@@ -12,6 +12,7 @@ score = 3.0*look + 1.5*memory + 1.0*face + 1.0*size + 1.0*rx + 0.3*lex + 0.1*pop
   size   only when the shopper gives a band. The band itself is a hard filter. Inside it, mm distance from
          the band centre when frame width is known (basis "mm"), otherwise 1.0 (basis "band").
   rx     strong minus power: favours small lenses and full rims, -1..1 scaled by power over -3.
+  photo  cosine to the uploaded picture, scaled 0..1 across the candidates (min-max)
   lex    share of query words found in the frame's name and fields (tie-break)
   pop    purchases / max purchases (tie-break)
 """
@@ -24,7 +25,7 @@ from app.catalog import connect
 from app import graph
 from app.parse import SHAPES, rx_strength
 
-W = dict(look=3.0, memory=1.5, face=1.0, size=1.0, rx=1.0, lex=0.3, pop=0.1)
+W = dict(photo=3.0, look=3.0, memory=1.5, face=1.0, size=1.0, rx=1.0, lex=0.3, pop=0.1)
 
 # STYLE GUIDANCE, not a measured effect: purchases in the data carry no face signal.
 # Common eyewear advice: contrast the face's lines. Values are -1..1 per frame shape.
@@ -203,7 +204,7 @@ class Index:
         return ok
 
     def rank(self, must, prefer, avoid, query_tokens=(), face=None, face_vec=None, size=None, rx=None,
-             memory=(), exclude=(), k=30, ok=None):
+             memory=(), exclude=(), k=30, ok=None, photo_vec=None):
         """-> list of (index, components dict), best first."""
         if ok is None:
             ok = self.candidates(must, avoid)
@@ -274,14 +275,19 @@ class Index:
                     mem += sign * wgt * (self.arr[name][idx] == val)
         mem = np.tanh(mem)
 
+        photo = np.zeros(idx.size)
+        if photo_vec is not None and getattr(self, "photo_emb", None) is not None:
+            sim = self.photo_emb[idx] @ photo_vec
+            lo, hi = float(sim.min()), float(sim.max())
+            photo = (sim - lo) / (hi - lo) if hi - lo > 1e-6 else np.zeros(idx.size)
         q = set(query_tokens)
         lex = np.array([len(q & self.doc[i]) / len(q) if q else 0.0 for i in idx])
-        total = (W["look"] * look + W["memory"] * mem + W["face"] * face_s + W["size"] * size_s
+        total = (W["photo"] * photo + W["look"] * look + W["memory"] * mem + W["face"] * face_s + W["size"] * size_s
                  + W["rx"] * rx_s + W["lex"] * lex + W["pop"] * self.pop[idx])
         order = np.lexsort((np.array(self.ids, dtype=object)[idx], -total))[:k]
         out = []
         for o in order:
-            out.append((int(idx[o]), {"look": float(look[o]), "memory": float(mem[o]), "face": float(face_s[o]),
+            out.append((int(idx[o]), {"look": float(look[o]), "memory": float(mem[o]), "photo": float(photo[o]), "face": float(face_s[o]),
                                       "size": float(size_s[o]), "rx": float(rx_s[o]), "lex": float(lex[o]),
                                       "pop": float(self.pop[idx[o]]), "total": float(total[o]),
                                       "size_basis": str(basis[o])}))

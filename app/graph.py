@@ -11,14 +11,14 @@ precedence: an active corrected_to edge, then a photo tag, then the catalogue fi
 import json
 import time
 
-DDL = """
-CREATE TABLE IF NOT EXISTS edges (
+DDL = (
+    """CREATE TABLE IF NOT EXISTS edges (
   id INTEGER PRIMARY KEY AUTOINCREMENT, src TEXT NOT NULL, rel TEXT NOT NULL, dst TEXT NOT NULL,
   weight REAL DEFAULT 1.0, source TEXT DEFAULT '', active INTEGER DEFAULT 1, ts REAL
-);
-CREATE INDEX IF NOT EXISTS edges_src ON edges (src, rel, active);
-CREATE INDEX IF NOT EXISTS edges_dst ON edges (dst, rel, active);
-"""
+)""",
+    "CREATE INDEX IF NOT EXISTS edges_src ON edges (src, rel, active)",
+    "CREATE INDEX IF NOT EXISTS edges_dst ON edges (dst, rel, active)",
+)
 
 # catalogue field -> trait name (same names the photo tagger uses where they overlap)
 CATALOGUE_TRAITS = {"color": "colour", "shape": "shape", "rim": "rim", "material_group": "material",
@@ -44,7 +44,9 @@ def decode_blend(text):
 
 
 def init(con):
-    con.executescript(DDL)
+    # plain execute, not executescript: executescript commits first, which would end a caller's open transaction
+    for stmt in DDL:
+        con.execute(stmt)
 
 
 def trait_node(name, value):

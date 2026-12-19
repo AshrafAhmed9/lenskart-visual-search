@@ -45,6 +45,12 @@ def _load(s):
         return s
 
 
+def _total_ms(steps):
+    """The request_total step when there is one (it covers the whole request), else the sum of the steps."""
+    whole = [s["latency_ms"] for s in steps if s["name"] == "request_total"]
+    return whole[-1] if whole else sum(s["latency_ms"] or 0 for s in steps)
+
+
 def get_run(con, run_id):
     init(con)
     steps = [{"id": r[0], "name": r[1], "inputs": _load(r[2]), "output": _load(r[3]), "latency_ms": r[4],
@@ -59,5 +65,21 @@ def get_run(con, run_id):
                  for r in con.execute("SELECT id,step,ref,model,input_tokens,output_tokens,cost_usd,latency_ms,"
                                       "status,attempts,ts FROM traces WHERE run_id=? ORDER BY id", (run_id,))]
     return {"run_id": run_id, "steps": steps, "model_calls": calls,
-            "total_latency_ms": sum(s["latency_ms"] or 0 for s in steps),
+            "total_latency_ms": _total_ms(steps),
             "total_cost_usd": sum(s["cost_usd"] or 0 for s in steps) + sum(c["cost_usd"] or 0 for c in calls)}
+
+
+PRIVATE_KEYS = {"rx", "note", "notes", "text", "query", "request", "clarify", "question"}
+
+
+def _strip(x):
+    if isinstance(x, dict):
+        return {k: ("[hidden]" if k in PRIVATE_KEYS and v else _strip(v)) for k, v in x.items()}
+    if isinstance(x, list):
+        return [_strip(i) for i in x]
+    return x
+
+
+def redact(run):
+    """The run without prescriptions, shopper text or notes, for readers who are not signed in."""
+    return {**run, "steps": [{**s, "inputs": _strip(s["inputs"]), "output": _strip(s["output"])} for s in run["steps"]]}

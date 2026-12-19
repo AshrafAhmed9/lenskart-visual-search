@@ -6,7 +6,7 @@ import time
 
 from app import deadends, embed, graph, parse as parser, rank, trace, verify
 from app.catalog import DEFAULT_DB
-from app.parse import validate_rx
+from app.parse import rx_conflict, validate_rx
 
 TOP = 10
 POOL = 40
@@ -125,7 +125,7 @@ class Engine:
 
     # -- search --------------------------------------------------------
     def search(self, text, shopper_id=None, face_shape=None, size=None, rx=None, k=TOP, trace_on=True,
-               run_id=None, known_ids=None, photo=None):
+               run_id=None, known_ids=None, photo=None, signed_in=False):
         t_all = time.perf_counter()
         run_id = run_id or trace.new_run_id()
         con = self._open()
@@ -147,9 +147,10 @@ class Engine:
                 photo_vec = embed.embed([photo])[0]
                 log("photo_embed", {"model": embed.MODEL_NAME, "size": list(photo.size)},
                     {"dim": int(photo_vec.shape[0])}, t0, "ok")
+                t_scan = time.perf_counter()
                 scan = rank.photo_scan(ix, photo_vec)
                 photo_unmatched = scan["no_confident_match"]
-                log("photo_scan", {}, scan, time.perf_counter(), "no_confident_match" if photo_unmatched else "ok")
+                log("photo_scan", {}, scan, t_scan, "no_confident_match" if photo_unmatched else "ok")
                 if photo_unmatched:
                     photo_vec = None  # never rank by a picture that is probably not glasses
             t0 = time.perf_counter()
@@ -160,11 +161,13 @@ class Engine:
                 "degraded" if p["degraded"] else "ok")
             must, prefer, avoid = p["must"], p["prefer"], p["avoid"]
             cust = self.customer(shopper_id) if shopper_id and shopper_id.startswith("SYN-") else None
+            if cust and not signed_in:  # signed out: a shopper id alone must not pull in a stored prescription
+                cust = {**cust, "rx": None}
             face = (face_shape or p["face_shape"] or (cust or {}).get("face_shape") or "").lower() or None
             if face and face not in rank.FACE_RULES:
                 face = None
             rxv = rx or p["rx"] or (cust or {}).get("rx")
-            clarify = p["clarify"] or (validate_rx(rx) if rx else None) or (validate_rx(rxv) if rxv else None) \
+            clarify = p["clarify"] or (rx_conflict(rx, p["rx"]) if rx and p["rx"] else None) or (validate_rx(rx) if rx else None) or (validate_rx(rxv) if rxv else None) \
                 or parser.size_conflict({**p, "prefer": p["prefer"] if p["source"] == "lexicon" else []},
                                         size.lower() if size else None)  # a model's guess never overrides the control
             if size:
@@ -215,8 +218,9 @@ class Engine:
                 "ok" if ranked else "no_match")
             relaxed = None
             if not ranked:
+                t_relax = time.perf_counter()
                 relaxed, ranked = self._relax(ix, must, avoid, prefer, run, size)
-                log("relax", {"tried": [c["field"] for c in must + avoid]}, {"relaxed": relaxed}, time.perf_counter(),
+                log("relax", {"tried": [c["field"] for c in must + avoid]}, {"relaxed": relaxed}, t_relax,
                     "relaxed" if relaxed else "no_match")
                 if relaxed:
                     if relaxed["cond"]["field"] == "shape_blend":
@@ -230,9 +234,16 @@ class Engine:
             kept, dropped = verify.verify([f for f, _ in frames], must, avoid,
                                           known_ids if known_ids is not None else set(ix.ids))
             comp_by = {f["product_id"]: c for f, c in frames}
-            kept = kept[:k]
             log("verify", {"checked": len(frames)}, {"kept": len(kept), "dropped": dropped}, t0,
                 "ok" if not dropped else "dropped")
+            t0 = time.perf_counter()
+
+            def log_evidence(fr, cond, res):
+                log("verify_evidence", {"frame": fr["product_id"], "condition": {"field": cond["field"], "values": cond["values"]}},
+                    {"evidence": res["evidence"], "verdict": res["verdict"]}, t0, res["verdict"])
+            kept, ev_dropped = verify.evidence_filter(con, kept, must, 3, log_evidence)
+            dropped = list(dropped) + ev_dropped
+            kept = kept[:k]
             vis = verify.vision_check(kept, must + avoid, self.vision, 0.8)
             if vis["status"] != "inactive":
                 log("vision_check", {"top": [f["product_id"] for f in kept[:3]]}, vis, time.perf_counter(), "ran")
@@ -244,6 +255,11 @@ class Engine:
                                          "size": size, "rx": rx})
             return self._finish(base, cards, no_match, relaxed, None, steps, t_all, dropped, vis["status"])
         finally:
+            if trace_on:  # one step for the whole request, so the trace total isn't the sum of the parts it logged
+                try:
+                    trace.step(con, run_id, "request_total", {}, {}, (time.perf_counter() - t_all) * 1000, 0, "done")
+                except Exception:  # noqa: BLE001
+                    pass
             con.close()
 
     def _note_dead_end(self, con, run_id, text, wishes, p, no_match, relaxed, unavailable, size, trace_on=True,

@@ -203,6 +203,28 @@ def validate_rx(rx):
     return None
 
 
+def _first(v):
+    v = _vals(v)
+    try:
+        return float(v[0]) if v else None
+    except (TypeError, ValueError):
+        return None
+
+
+def rx_conflict(a, b):
+    """Question to ask when two prescriptions (form and typed text) disagree on a value both give, else None."""
+    for eye in sorted(set(a or {}) & set(b or {})):
+        da, db = a[eye], b[eye]
+        if not isinstance(da, dict) or not isinstance(db, dict):
+            continue
+        for fld in ("sph", "cyl", "axis"):
+            x, y = _first(da.get(fld)), _first(db.get(fld))
+            if x is not None and y is not None and x != y:
+                return (f"The form says {eye} eye {fld} {x:g} but your message says {y:g}. "
+                        f"Which one should I use?")
+    return None
+
+
 def rx_strength(rx):
     """Most negative sphere across eyes (0 if none). An unresolved prescription scores as none."""
     if validate_rx(rx):
@@ -401,7 +423,17 @@ def lexicon_parse(text):
                         conds.add("prefer", f, v)
             if neg and not (i + 1 < len(words) and words[i + 1] in ("or", "and", "ya", "aur")):
                 neg = False
-    return {"must": conds.out("must"), "prefer": conds.out("prefer"), "avoid": conds.out("avoid"),
+    must, prefer = conds.out("must"), conds.out("prefer")
+    # a blend phrase covers its own shapes: a plain "round" next to "between round and square" must not stay hard
+    blend = {v for c in prefer if c["field"] == "shape" and c.get("weights") for v in c["weights"]}
+    if blend:
+        for lst in (must, prefer):
+            for c in list(lst):
+                if c["field"] == "shape" and not c.get("weights"):
+                    c["values"] = [v for v in c["values"] if v not in blend]
+                    if not c["values"]:
+                        lst.remove(c)
+    return {"must": must, "prefer": prefer, "avoid": conds.out("avoid"),
             "face_shape": face, "rx": rx, "clarify": rx_q or price_q}
 
 

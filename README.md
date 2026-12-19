@@ -13,7 +13,7 @@ uv run python -m app.ingest your_catalogue.csv --db data/app.db
 APP_DB=data/app.db uv run uvicorn app.main:app --port 8000
 ```
 
-Open http://127.0.0.1:8000. The ingest command fetches photos, loads and cleans the catalogue, tags every frame from its photos, and builds the index. It is resumable: run it again after a failure and finished frames are skipped. Add `--no-tag` to load the catalogue without any model calls. Tagging uses Amazon Bedrock through an AWS profile named by `AWS_PROFILE_NAME` (see `.env.example`) and stops at a hard spend cap (`--cap`, default $2).
+Open http://127.0.0.1:8000. The ingest command fetches photos, loads and cleans the catalogue, tags every frame from its photos, and builds the index. It is resumable: run it again after a failure and finished frames are skipped. Add `--no-tag` to load the catalogue without any model calls. Tagging uses Amazon Bedrock through an AWS profile named by `AWS_PROFILE_NAME` (see `.env.example`) and stops at a spend cap (`--cap`, default $2). The cap is checked against logged spend before each call, so parallel workers can overshoot it slightly.
 
 Other pages: `/ops` for the reviewer queue (set `REVIEWER_PIN` to sign in), `/label` for hand labelling, `/judge` for blind judging of search results. Tests: `uv run pytest -q`.
 
@@ -21,13 +21,13 @@ Other pages: `/ops` for the reviewer queue (set `REVIEWER_PIN` to sign in), `/la
 
 Tagging. Each frame gets two blind model calls, one per photo, with a strict JSON schema. The model never sees the name, colour or any catalogue field, and text inside a photo is treated as data. The answers are merged with pixel measurements: colour family and pastel level are checked against the pixels, and two photos that disagree lower the confidence instead of picking a winner. A side photo that shows a person, a case, or an exact profile can't show shape or transparency, so those traits come from the front photo with reduced confidence. The same call also returns style and occasion words, a decoration type, and what kind of item the photo shows.
 
-Search. The query is parsed by a deterministic lexicon parser (English, Hinglish, typos, negation, "between round and square", prices, prescriptions). Words like "party", "office", "shaadi" or "funky" become preferences, never hard filters. Hard conditions filter first, then a weighted score ranks what's left. A photo tag replaces the catalogue value only when its confidence is at least 0.8 and it isn't flagged for review; each card says which source it used. Every result is checked again by separate code that re-tests each condition. Style cards say why, for example "Suggestion, party: glossy red, bold cat eye. A model's opinion from the photo, confidence 0.8". Photos in a search are matched with CLIP embeddings, and a photo that doesn't resemble any frame fitting your words is ignored and the page says so.
+Search. If the typed text and the form give different prescription values, it asks which to use instead of picking one. The query is parsed by a deterministic lexicon parser (English, Hinglish, typos, negation, "between round and square", prices, prescriptions). Words like "party", "office", "shaadi" or "funky" become preferences, never hard filters. Hard conditions filter first, then a weighted score ranks what's left. A photo tag replaces the catalogue value only when its confidence is at least 0.8 and it isn't flagged for review; each card says which source it used. Every result is checked again by separate code that re-tests each condition. For the top 3 frames, a second check re-reads the raw answers behind each look condition (both photo views and the pixel measurements, not the merged tag) and removes a frame the raw evidence contradicts. Each check is a `verify_evidence` step in the trace. Style cards say why, for example "Suggestion, party: glossy red, bold cat eye. A model's opinion from the photo, confidence 0.8". Photos in a search are matched with CLIP embeddings, and a photo that doesn't resemble any frame fitting your words is ignored and the page says so.
 
 Dead-end loop. A search that returns nothing, or only after dropping a condition, is saved with the full request (words, size, face shape, prescription). A repair pass tags up to 20 candidate frames, proposes label fixes, asks a second model from a different provider whether the evidence supports each one, and replays the original request. It's marked fixed only if the replay returns frames that meet every condition. If no frame could be tagged, it stays open to retry instead of claiming the shop doesn't stock it.
 
-Guard and policy. Every proposed fix goes through a written policy. Tier 1 (auto-publish) needs two distinct photo signals that agree, nothing against it, confidence at least 0.8, a passing regression check on a staging copy, and a yes from the guard model. The guard sees the product name and notes as quoted data and refuses embedded instructions. Everything else is queued for a reviewer. Catalogue rows are never edited: a fix is a graph edge that can be rolled back, and publishing is one transaction. Signed-out visitors see counts only on `/ops`, and the customer lookup never returns a prescription unless a reviewer is signed in.
+Guard and policy. Every proposed fix goes through a written policy. Tier 1 (auto-publish) needs two distinct photo signals that agree, nothing against it, confidence at least 0.8, a passing regression check on a staging copy, and a yes from the guard model. The guard sees the product name and notes as quoted data and refuses embedded instructions. Everything else is queued for a reviewer. Two views only count as two when both photos are hashed and different. Frames tagged before that evidence existed were backfilled from the local photo files (`scripts/backfill_image_hashes.py`), and a proposal without distinct hashes goes to the queue. A staging check that crashes blocks the publish. Catalogue rows are never edited: a fix is a graph edge that can be rolled back, and the edges, the fix status and its regression case are written in one transaction. Signed out, `/ops` shows counts, plus the text of failed searches without notes. The customer lookup, a search by shopper id and the trace endpoint don't return stored prescriptions or notes unless a reviewer is signed in. That's the paths I know of, not a proof that nothing else leaks.
 
-Traces and budgets. Every model call writes a row (model, tokens, cost, latency, attempts) and every search stores its steps at `/api/trace/<run_id>`. Bulk tagging and runtime calls (guard, repair, parser) have separate budgets so one can't starve the other. The remaining runtime budget is printed at startup and shown on `/ops`.
+Traces and budgets. Every model call writes a row (model, tokens, cost, latency, attempts) and every search stores its steps at `/api/trace/<run_id>`, with one `request_total` step covering the whole request. Bulk tagging and runtime calls (guard, repair, parser) are counted against separate budgets so one can't starve the other. These are checks against logged spend, not hard financial limits. The remaining runtime budget is printed at startup and shown on `/ops`.
 
 Evals. `eval/queries.jsonl` has 29 queries. 16 can be scored against catalogue fields, and `uv run python -m eval.run --system ours|keyword|filter` scores them. Photo-only queries are scored against hand labels where a returned frame has one, and the rest are marked unjudged with a count. `uv run python -m eval.tag_accuracy` scores tags against labels, dev and test apart, with Wilson intervals. `/judge` and `uv run python -m eval.judged` score keyword, filter and our system blind, from a pooled list where the judge can't see which system returned a frame.
 
@@ -48,20 +48,28 @@ All from 755 frames with a front photo, tagged by Claude Haiku 5.5 on Bedrock.
   | shape blend | 7/37 |
 
 - Catalogue colour against the same labels is worse than the photo: 10/40 on test, against 23/39 for the photo tags.
-- One real repair on a copy of the database, 5 frames, real tagger and guard: "translucent red cat eye frames" went from 0 matching frames to 2. 4 fixes published, $0.010, 21 seconds.
-- Blind judging of search results, 13 look and style queries, top 5 per system, each frame judged yes, no or unsure from its photos (95% Wilson intervals, newest answer wins). There is one judge, the builder, who didn't know which system returned a frame. The three systems are ours, a catalogue filter and a keyword search.
+- One real repair on a copy of the database, real tagger and guard: "translucent red cat eye frames" went from 0 matching frames to 2. 4 fixes published, 3 queued, $0.011, 22 seconds. The failure was made on purpose: the demo reset deletes the photo tags of the frames that match, so this shows recovering from lost metadata, not a dead end the shop hit by itself. The untouched tagged database already returns 5 exact results for that query.
+- Blind judging of search results, 13 look and style queries, top 5 per system, each frame judged yes, no or unsure from its photos (newest answer wins). There is one judge, the builder, who didn't know which system returned a frame. The three systems are ours, a catalogue filter and a keyword search. Precision is shown two ways: over the frames a system returned, and over all 65 top-5 slots (13 queries x 5), so a system that returns less isn't rewarded for it.
 
-  | system | success (4+ of top 5 judged yes) | precision@5 | returned nothing |
-  |---|---|---|---|
-  | ours | 8/13 (0.36 to 0.82) | 40/42 (0.84 to 0.99) | 3/13 |
-  | filter | 4/13 (0.13 to 0.58) | 29/45 (0.50 to 0.77) | 4/13 |
-  | keyword | 5/13 (0.18 to 0.65) | 35/54 (0.52 to 0.76) | 2/13 |
+  | system | success (4+ of top 5 judged yes) | yes / returned frames | yes / all 65 slots | returned nothing |
+  |---|---|---|---|---|
+  | ours | 8/13 | 40/42 | 40/65 | 3/13 |
+  | filter | 4/13 | 29/45 | 29/65 | 4/13 |
+  | keyword | 5/13 | 35/54 | 35/65 | 2/13 |
 
-  The success intervals overlap, so 13 queries can't separate the systems on that measure. The precision intervals don't overlap: ours is far higher. No answer was "unsure". Three frames (1 filter, 2 keyword) were left unjudged because the catalogue has no photos for that product.
+  13 queries can't separate the systems on success, and I'm not claiming a significance test: the 113 judged query-frame pairs overlap (94 distinct frames), so they aren't independent. No answer was "unsure". Three frames (1 filter, 2 keyword) were left unjudged because the catalogue has no photos for that product.
+
+  Split by query type, the picture is different. Style queries (4): ours 4/4, keyword 0/4, filter 0/4. Visual-metadata queries (9: transparency, pastel, hybrid shapes): ours 4/9, keyword 5/9, filter 4/9. Everything ours returned on those 9 queries was judged right (22 of 22 frames), but it fails tasks by returning too few results: hybrid shapes ("between round and square", "rounded rectangle", "cat eye that leans aviator") return nothing exact, and pastel returns one frame. Keyword also returned fewer empty results (2/13 against our 3/13). The whole success lead over keyword comes from the style queries.
 - Parser: the deterministic parser got 28/28 expected conditions on 10 messy requests. Nova Lite got 20/28, taking about 1 second and $0.00007 a query. The deterministic parser stays the default.
 - Catalogue-scored eval on the tagged database: 14 of 16. The two misses are catalogue errors (a "gunmetal" round frame that is black, pink frames listed as "transparent"), found by looking at the photos.
 
+## Unit economics
+
+Tagging costs $0.00138 a frame (measured: $1.04 over 755 frames), so about $14 for 10,000 frames. A search costs $0 in model calls with the deterministic parser. A dead-end repair cost about $0.011 for 6 candidate frames. I haven't measured anything at catalogue scale beyond these numbers.
+
 ## Limits
+
+- Ours loses to keyword on visual-metadata queries (4/9 against 5/9) because it returns too few results. Rounded-rectangle and cat-eye-aviator blends have no stored shape evidence at all.
 
 - Transparency is weak on the held-out labels (21/39) even though it was 18/20 on dev. I haven't found why.
 - Shape blend is 7/37. People label a second shape ("round plus oval") much more often than the model offers one, and no threshold fixed it. Treat blend results as rough.

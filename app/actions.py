@@ -104,6 +104,9 @@ def server_evidence(con, pid, field, new):
     if field == "shape":
         out["merged"]["weights"] = ev.get("merged_weights")
     hashes, seen = ev.get("image_hashes") or {}, set()
+    # two views can only count as two when both photos are hashed and differ; legacy rows without hashes go to a person
+    out["unhashed_pair"] = isinstance(ev.get("front"), dict) and isinstance(ev.get("side"), dict) \
+        and not (hashes.get("front") and hashes.get("side"))
     for name in ("front", "side"):
         v = ev.get(name)
         if not isinstance(v, dict):
@@ -153,6 +156,8 @@ def evidence_tier(ev, new, field):
         same = graph.norm_catalogue(field, m["value"]) == new
     if not same:
         return 2, ["photo tag says %r, not the proposed value" % (m["value"],)]
+    if ev.get("unhashed_pair"):
+        return 2, ["photo hashes missing, can't show the two views are different photos"]
     if ev["disagree"]:
         return 2, ["a photo view disagrees with the proposed value"]
     if ev["agree"] < 2:
@@ -240,6 +245,9 @@ def audit(con, run_id, role, action, payload, result, outcome, fix_id=None, t0=N
 HOOKS = [checks.search_checks]  # callables(con) -> {check_name: bool}, run on live and staging copies
 
 
+CRASHED = "crashed:"  # prefix of a check key whose hook raised
+
+
 def run_checks(con):
     res = {}
     for pid, field, exp in con.execute("SELECT product_id,field,expected FROM regression_cases WHERE active=1"):
@@ -248,7 +256,7 @@ def run_checks(con):
         try:
             res.update(h(con))
         except Exception:
-            res["hook:%s" % getattr(h, "__name__", "?")] = False
+            res[CRASHED + getattr(h, "__name__", "?")] = False
     return res
 
 
@@ -280,7 +288,9 @@ def stage_and_check(con, fix, source):
     finally:
         st.close()
     bad = sorted(k for k, v in before.items() if v and not after.get(k, False))
-    already = sorted(k for k, v in before.items() if not v)
+    # a check that crashed, before or after staging, can't vouch for the change: block
+    bad += sorted(k for k in set(before) | set(after) if k.startswith(CRASHED))
+    already = sorted(k for k, v in before.items() if not v and not k.startswith(CRASHED))
     return not bad, bad, already
 
 

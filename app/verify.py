@@ -3,6 +3,7 @@
 rank.py filters with array masks; this module re-checks each frame with plain per-frame code,
 so a bug in either shows up as a dropped frame. It also drops ids that are not in the index.
 """
+import json
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutTimeout
 
 LOOK_TRAITS = {"colour", "transparency", "pastel", "shape", "thickness", "bridge"}
@@ -84,3 +85,109 @@ def vision_check(frames, conds, client=None, timeout=0.8):
             unverified.append(pid)
     ex.shutdown(wait=False, cancel_futures=True)
     return {"status": "ran", "results": results, "unverified": unverified}
+
+
+# ---------------------------------------------------------------- raw evidence
+EVIDENCE_FIELDS = ("colour", "transparency", "pastel", "shape")
+VOTE_CONF = 0.5
+
+
+def _raw_rows(con, pid, trait):
+    r = con.execute("SELECT value,source,evidence FROM tags WHERE product_id=? AND trait=?", (pid, trait)).fetchone() \
+        if con.execute("SELECT 1 FROM sqlite_master WHERE name='tags'").fetchone() else None
+    if not r or r[1] == "catalogue":
+        return None
+    try:
+        return json.loads(r[2]) or {}
+    except (TypeError, ValueError):
+        return None
+
+
+def _says(field, view, values):
+    """(what the view says, does it match the condition) for one raw view answer, or None if unreadable."""
+    if not isinstance(view, dict):
+        return None
+    if field == "shape":
+        w = view.get("weights")
+        v = max(w, key=w.get) if isinstance(w, dict) and w else None
+        return (v, v in values) if v else None
+    v = view.get("value")
+    if v is None:
+        return None
+    if field == "pastel":
+        try:
+            return (float(v), (float(v) >= 0.5) == ("yes" in values))
+        except (TypeError, ValueError):
+            return None
+    v = str(v).lower()
+    v = {"transparent": "clear"}.get(v, v) if field == "colour" and "transparent" not in values else v
+    return (v, v in values)
+
+
+def evidence_check(con, frame, cond):
+    """Re-read the raw stored answers (both photo views, then pixel measurements), not the merged tag.
+    -> {"verdict": supports | contradicts | no_evidence | skipped, "evidence": [...]}.
+    Contradicts only when nothing supports the condition and at least one confident reading opposes it."""
+    f, values = cond["field"], [str(x).lower() for x in cond["values"]]
+    t = frame["traits"].get(f)
+    if f not in EVIDENCE_FIELDS or not t or t["source"] != "photo":
+        return {"verdict": "skipped", "evidence": []}  # catalogue or published-correction values have no photo to re-read
+    raw = _raw_rows(con, frame["product_id"], f)
+    if raw is None:
+        return {"verdict": "no_evidence", "evidence": []}
+    used = []
+
+    def add(name, got, ok, conf):
+        used.append({"source": name, "says": got, "matches": ok, "confidence": conf})
+
+    for name in ("front", "side"):
+        view = raw.get(name)
+        said = _says(f, view, values)
+        if said:
+            add(name, said[0], said[1], (view or {}).get("confidence") or 0)
+    if f == "colour":  # a second colour on the frame also counts
+        sec = _raw_rows(con, frame["product_id"], "secondary_colour") or {}
+        for name in ("front", "side"):
+            v = sec.get(name)
+            if isinstance(v, dict) and str(v.get("value") or "").lower() in values:
+                add("secondary_" + name, v["value"], True, v.get("confidence") or 0)
+    pix = raw.get("pixels")
+    for name in ("front", "side"):
+        pm = pix.get(name) if isinstance(pix, dict) else None
+        if isinstance(pm, dict) and pm.get("ok"):
+            if f == "colour" and pm.get("colour_family"):
+                add("pixels_" + name, pm["colour_family"], pm["colour_family"] in values, 1.0)
+            elif f == "pastel" and pm.get("pastel") is not None:
+                add("pixels_" + name, pm["pastel"], (pm["pastel"] >= 0.5) == ("yes" in values), 1.0)
+    confident = [u for u in used if u["confidence"] >= VOTE_CONF]
+    if any(u["matches"] for u in confident):
+        verdict = "supports"
+    elif any(not u["matches"] for u in confident):
+        verdict = "contradicts"
+    else:
+        verdict = "no_evidence"
+    return {"verdict": verdict, "evidence": used}
+
+
+def evidence_filter(con, frames, must, n=3, on_verdict=None):
+    """Check the first n surviving frames against each look condition in `must` and remove any frame whose raw
+    evidence contradicts one. -> (kept, dropped[(product_id, reason)]). on_verdict(frame, cond, result) logs each check."""
+    conds = [c for c in must if c["field"] in EVIDENCE_FIELDS]
+    kept, dropped, checked = [], [], 0
+    for fr in frames:
+        if checked >= n or not conds:
+            kept.append(fr)
+            continue
+        bad = None
+        for c in conds:
+            res = evidence_check(con, fr, c)
+            if on_verdict:
+                on_verdict(fr, c, res)
+            if res["verdict"] == "contradicts" and not bad:
+                bad = "raw photo evidence contradicts %s=%s" % (c["field"], c["values"])
+        if bad:
+            dropped.append((fr["product_id"], bad))
+        else:
+            kept.append(fr)
+            checked += 1
+    return kept, dropped

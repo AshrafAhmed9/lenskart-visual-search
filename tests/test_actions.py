@@ -8,7 +8,8 @@ from app.guard import Guard
 
 
 def ev(field, front, side, conf=0.9, merged_conf=0.95, review=0, pix=None):
-    e = {"front": {"value": front, "confidence": conf}, "side": {"value": side, "confidence": conf}, "rule": "views_agree"}
+    e = {"front": {"value": front, "confidence": conf}, "side": {"value": side, "confidence": conf}, "rule": "views_agree",
+         "image_hashes": {"front": "aaaa", "side": "bbbb"}}
     if pix:
         e["pixels"] = {"front": pix, "side": None}
     return e, merged_conf, review

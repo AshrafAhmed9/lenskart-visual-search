@@ -152,13 +152,21 @@ def _shopper(v):
     return v
 
 
+def _signed_in(request):
+    try:
+        from app.ops import _role
+        return _role(request) == "catalogue"
+    except Exception:  # noqa: BLE001  ops page not mounted: treat as signed out
+        return False
+
+
 @app.get("/", response_class=HTMLResponse)
 def home():
     return (ROOT / "app/static/index.html").read_text()
 
 
 @app.post("/api/search")
-def api_search(q: SearchIn):
+def api_search(q: SearchIn, request: Request):
     text = q.text.strip()
     if not text or len(text) > 500:
         raise HTTPException(422, "text must be 1 to 500 characters")
@@ -166,11 +174,11 @@ def api_search(q: SearchIn):
         raise HTTPException(422, "size must be small, medium or large")
     if q.face_shape is not None and q.face_shape.lower() not in ("round", "square", "oval", "heart", "oblong"):
         raise HTTPException(422, "bad face_shape")
-    return engine().search(text, _shopper(q.shopper_id), q.face_shape, q.size, q.rx)
+    return engine().search(text, _shopper(q.shopper_id), q.face_shape, q.size, q.rx, signed_in=_signed_in(request))
 
 
 @app.post("/api/search/photo")
-async def api_search_photo(file: UploadFile = File(...), text: str = Form(""), shopper_id: str | None = Form(None),
+async def api_search_photo(request: Request, file: UploadFile = File(...), text: str = Form(""), shopper_id: str | None = Form(None),
                            face_shape: str | None = Form(None), size: str | None = Form(None),
                            rx: str | None = Form(None)):
     from starlette.concurrency import run_in_threadpool
@@ -197,9 +205,11 @@ async def api_search_photo(file: UploadFile = File(...), text: str = Form(""), s
     except embed.PhotoError as e:
         raise HTTPException(422, str(e))
     eng = engine()
+    signed = _signed_in(request)
     try:
         return await run_in_threadpool(lambda: eng.search(text, _shopper(shopper_id), face_shape or None,
-                                                          size or None, rxd, photo=img))
+                                                          size or None, rxd, photo=img,
+                                                          signed_in=signed))
     except RuntimeError as e:
         raise HTTPException(503, f"Photo search is not available right now. Text search still works. ({e})")
 
@@ -215,7 +225,7 @@ def api_feedback(f: FeedbackIn):
 
 
 @app.get("/api/trace/{run_id}")
-def api_trace(run_id: str):
+def api_trace(run_id: str, request: Request):
     import sqlite3
     con = sqlite3.connect(DB, timeout=30)
     try:
@@ -224,7 +234,7 @@ def api_trace(run_id: str):
         con.close()
     if not run["steps"] and not run["model_calls"]:
         raise HTTPException(404, "no such run")
-    return run
+    return run if _signed_in(request) else _trace.redact(run)
 
 
 @app.get("/api/customers/{cid}")
@@ -232,12 +242,7 @@ def api_customer(cid: str, request: Request):
     c = engine().customer(cid)
     if not c:
         raise HTTPException(404, "no such customer")
-    try:
-        from app.ops import _role
-        signed_in = _role(request) == "catalogue"
-    except Exception:  # noqa: BLE001  ops page not mounted: treat as signed out
-        signed_in = False
-    if signed_in:
+    if _signed_in(request):
         return c
     return {"customer_id": c["customer_id"], "face_shape": c["face_shape"]}  # no prescription, purchases or memory
 

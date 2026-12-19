@@ -73,16 +73,32 @@ def reset(src="data/app_tagged.db", dst="data/demo_live.db", query=RESET_QUERY):
     return dst, de
 
 
+def serve_control(db, port=8010):
+    """The control room: the app on 0.0.0.0:port over a demo copy, autopilot on. Port 8000 is left alone."""
+    import os
+    import subprocess
+    import sys
+    env = dict(os.environ, APP_DB=db, CONTROL_AUTOPILOT="1")
+    print("control room: http://localhost:%d/control  (phones open the address shown on the screen)" % port)
+    return subprocess.call([sys.executable, "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", str(port)],
+                           env=env)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--reset", nargs="?", const="data/demo_live.db", metavar="PATH",
                     help="fresh demo copy of data/app_tagged.db with one open dead end, then stop")
+    ap.add_argument("--control", action="store_true",
+                    help="with --reset: also serve the app and the /control screen on 0.0.0.0:8010 over the demo copy, "
+                         "with the autopilot repairing new dead ends live")
     ap.add_argument("--db", default="data/app.db")
     ap.add_argument("--query", default="pastel pink frames")
     ap.add_argument("--make-demo-copy", metavar="PATH", help="write a marked demo copy of --db and stop")
     a = ap.parse_args(argv)
     if a.reset:
-        _, de = reset(dst=a.reset)
+        dst, de = reset(dst=a.reset)
+        if a.control and len(de) == 1:
+            return serve_control(dst)
         return 0 if len(de) == 1 else 1
     if a.make_demo_copy:
         print(make_demo_copy(a.db, a.make_demo_copy))

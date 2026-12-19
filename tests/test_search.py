@@ -480,3 +480,23 @@ def test_photo_floor_is_judged_on_the_filtered_candidates(eng):
     must = [{"field": "colour", "values": ["blue"]}]
     assert all(c["photo_active"] == 0.0 for _, c in ix.rank(must, [], [], photo_vec=far))  # photo adds nothing
     assert all(c["photo_active"] == 1.0 and c["photo"] > 0.9 for _, c in ix.rank(must, [], [], photo_vec=near))
+
+
+def test_final_order_measured_good_fit_then_unknown_width_then_measured_poor_fit(tmp_path):
+    """Same look and price; only the frame width differs. A measured good fit must beat an unknown width, and an
+    unknown width (UNKNOWN_FIT 0.6) must beat a measured frame 8 mm off the band centre (score 0.5)."""
+    rows = [row(product_id=pid, customer_id="C%d" % i, product_name="frame", catalog_frame_width_mm=w)
+            for i, (pid, w) in enumerate([("PGOOD", "136"), ("PUNKN", ""), ("PPOOR", "128")])]
+    csvp = tmp_path / "w.csv"
+    import csv as _csv
+    from tests.test_catalog import COLS
+    with open(csvp, "w", newline="", encoding="utf-8-sig") as f:
+        w = _csv.DictWriter(f, COLS + ["catalog_frame_width_mm"])
+        w.writeheader()
+        w.writerows(rows)
+    db = tmp_path / "w.db"
+    load_catalog(csvp, db, tmp_path)
+    r = Engine(str(db)).search("medium frames", size="medium", trace_on=False)
+    assert ids(r) == ["PGOOD", "PUNKN", "PPOOR"]
+    comp = {c["product_id"]: c["components"]["size"] for c in r["results"]}
+    assert comp["PGOOD"] > comp["PUNKN"] > comp["PPOOR"]

@@ -1,0 +1,401 @@
+"""The only code path that writes catalogue corrections.
+
+Order: policy, evidence check (rebuilt from the tags table, never trusted from the
+request), guard model, staging copy + regression check, publish. A published fix
+is an active `corrected_to` edge in the graph; catalogue rows are never edited.
+Every attempt, denials and replays included, lands in `actions` and in the trace.
+"""
+import hashlib
+import json
+import sqlite3
+import time
+
+from app import graph, policy, trace
+from app.guard import Guard
+
+DDL = """
+CREATE TABLE IF NOT EXISTS actions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, run_id TEXT, role TEXT, action TEXT,
+  product_id TEXT, field TEXT, payload_hash TEXT, payload TEXT, decision TEXT, tier INTEGER,
+  reasons TEXT, outcome TEXT, fix_id INTEGER
+);
+CREATE TABLE IF NOT EXISTS fixes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, run_id TEXT, product_id TEXT, field TEXT,
+  old_value TEXT, new_value TEXT, payload_hash TEXT, status TEXT, tier INTEGER,
+  evidence TEXT, guard TEXT, note TEXT, edge_id INTEGER, proposer TEXT, decided_by TEXT,
+  reasons TEXT, source TEXT
+);
+CREATE TABLE IF NOT EXISTS regression_cases (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, product_id TEXT, field TEXT, expected TEXT,
+  fix_id INTEGER, source TEXT, active INTEGER DEFAULT 1
+);
+"""
+TERMINAL = ("published", "rolled_back", "rejected", "blocked")
+MIN_CONF = 0.8
+GROUPS = [{"gold", "yellow", "orange", "brown", "tortoise"}, {"clear", "white", "grey", "silver", "gunmetal"},
+          {"black", "grey", "gunmetal"}, {"pink", "red", "purple"}, {"blue", "purple"}]
+
+
+def init(con):
+    con.executescript(DDL)
+    trace.init(con)
+    graph.init(con)
+
+
+def canon_hash(d):
+    return hashlib.sha256(json.dumps(d, sort_keys=True, default=str, separators=(",", ":")).encode()).hexdigest()
+
+
+def fix_hash(product_id, field, old_value, new_value, evidence):
+    return canon_hash({"p": product_id, "f": field, "old": old_value, "new": new_value, "ev": evidence})
+
+
+def _j(x):
+    return json.dumps(x, default=str, ensure_ascii=False)
+
+
+def _l(s):
+    try:
+        return json.loads(s)
+    except (TypeError, ValueError):
+        return None
+
+
+# ------------------------------------------------------------------ evidence
+def _top(w):
+    return max(w, key=w.get) if isinstance(w, dict) and w else None
+
+
+def server_evidence(con, pid, field, new):
+    """Votes for/against `new`, rebuilt from the photo tags table."""
+    r = con.execute("SELECT value,confidence,needs_review,source,evidence FROM tags WHERE product_id=? AND trait=?",
+                    (pid, field)).fetchone() if _has(con, "tags") else None
+    out = {"signals": [], "agree": 0, "disagree": 0, "merged": None}
+    if not r or r[3] == "catalogue":
+        return out
+    ev = _l(r[4]) or {}
+    out["merged"] = {"value": r[0], "confidence": r[1], "needs_review": bool(r[2]), "rule": ev.get("rule")}
+    for name in ("front", "side"):
+        v = ev.get(name)
+        if not isinstance(v, dict):
+            continue
+        conf = v.get("confidence") or 0
+        if field == "shape":
+            val = _top(v.get("weights"))
+        else:
+            val = v.get("value")
+        if field == "pastel":
+            try:
+                ok = abs(float(val) - float(new)) <= 0.25
+            except (TypeError, ValueError):
+                continue
+        else:
+            ok = graph.norm_catalogue(field, val) == new
+        vote = "agree" if ok and conf >= 0.6 else "disagree" if not ok and conf >= 0.5 else "none"
+        out["signals"].append({"name": name, "value": val, "confidence": conf, "vote": vote})
+    pix = ev.get("pixels") or {}
+    pf = pix.get("front") if isinstance(pix, dict) else None
+    if isinstance(pf, dict) and pf.get("ok"):
+        if field == "colour" and pf.get("colour_family") == new:
+            out["signals"].append({"name": "pixels", "value": pf.get("colour_family"), "confidence": 1, "vote": "agree"})
+        elif field == "pastel" and pf.get("pastel") is not None:
+            ok = abs(float(pf["pastel"]) - float(new)) <= 0.3
+            out["signals"].append({"name": "pixels", "value": pf["pastel"], "confidence": 1,
+                                   "vote": "agree" if ok else "none"})
+    out["agree"] = sum(s["vote"] == "agree" for s in out["signals"])
+    out["disagree"] = sum(s["vote"] == "disagree" for s in out["signals"])
+    return out
+
+
+def evidence_tier(ev, new, field):
+    """-> (tier, reasons). Tier 1 only when two independent signals agree and nothing disagrees."""
+    m = ev["merged"]
+    if not m:
+        return 2, ["no photo tag evidence on the server for this field"]
+    if field == "pastel":
+        try:
+            same = abs(float(m["value"]) - float(new)) <= 0.25
+        except (TypeError, ValueError):
+            same = False
+    else:
+        same = graph.norm_catalogue(field, m["value"]) == new
+    if not same:
+        return 2, ["photo tag says %r, not the proposed value" % (m["value"],)]
+    if ev["disagree"]:
+        return 2, ["a photo view disagrees with the proposed value"]
+    if ev["agree"] < 2:
+        return 2, ["only %d independent signal agrees, two needed" % ev["agree"]]
+    if m["needs_review"] or (m["confidence"] or 0) < MIN_CONF:
+        return 2, ["merged confidence %.2f is under %.2f or flagged for review" % (m["confidence"] or 0, MIN_CONF)]
+    return 1, ["%d independent signals agree, merged confidence %.2f" % (ev["agree"], m["confidence"])]
+
+
+# ------------------------------------------------------------------- helpers
+def _has(con, name):
+    return con.execute("SELECT 1 FROM sqlite_master WHERE name=?", (name,)).fetchone() is not None
+
+
+def product_exists(con, pid):
+    return con.execute("SELECT 1 FROM products WHERE product_id=?", (pid,)).fetchone() is not None
+
+
+def cat_value(con, pid, field):
+    """What the raw catalogue row says, in tagger vocabulary."""
+    cols = [r[1] for r in con.execute("PRAGMA table_info(products)")]
+    r = con.execute("SELECT * FROM products WHERE product_id=?", (pid,)).fetchone()
+    if r is None:
+        return None
+    row = dict(zip(cols, r))
+    if field == "colour":
+        return graph.norm_catalogue("colour", row.get("color"))
+    if field == "shape":
+        return graph.norm_catalogue("shape", row.get("shape"))
+    if field == "rim":
+        return graph.norm_catalogue("rim", row.get("rim"))
+    if field == "transparency":
+        return "transparent" if graph.norm_catalogue("colour", row.get("color")) == "clear" else None
+    return None
+
+
+def current_value(con, pid, field):
+    """Published state: newest active correction, else the raw catalogue value (photo tags are not applied)."""
+    for e in graph.neighbors(con, "frame:" + pid, "corrected_to"):
+        name, val = graph.split_trait(e["dst"])
+        if name == field:
+            return val
+    return cat_value(con, pid, field)
+
+
+def writes_in_run(con, run_id):
+    return con.execute("SELECT COUNT(*) FROM actions WHERE run_id=? AND outcome='published'", (run_id,)).fetchone()[0]
+
+
+def audit(con, run_id, role, action, payload, result, outcome, fix_id=None, t0=None):
+    payload = payload if isinstance(payload, dict) else {"raw": str(payload)[:200]}
+    pid, field = payload.get("product_id"), payload.get("field")
+    con.execute("INSERT INTO actions (ts,run_id,role,action,product_id,field,payload_hash,payload,decision,tier,"
+                "reasons,outcome,fix_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (time.time(), run_id, role, action, pid if isinstance(pid, str) else str(pid)[:80],
+                 field if isinstance(field, str) else str(field)[:40], canon_hash(payload), _j(payload)[:4000],
+                 result["decision"], result["tier"], _j(result["reasons"]), outcome, fix_id))
+    con.commit()
+    trace.step(con, run_id, "action:" + str(action), {"role": role, "product_id": pid, "field": field},
+               {"outcome": outcome, "tier": result["tier"], "reasons": result["reasons"], "fix_id": fix_id},
+               (time.monotonic() - t0) * 1000 if t0 else 0, verdict=result["decision"])
+    return {**result, "outcome": outcome, "fix_id": fix_id}
+
+
+# ---------------------------------------------------------------- regression
+HOOKS = []  # callables(con) -> {case_name: bool}; the search side can register query checks here
+
+
+def run_checks(con):
+    res = {}
+    for pid, field, exp in con.execute("SELECT product_id,field,expected FROM regression_cases WHERE active=1"):
+        res["case:%s:%s" % (pid, field)] = str(current_value(con, pid, field)) == str(exp)
+    for h in HOOKS:
+        try:
+            res.update(h(con))
+        except Exception:
+            res["hook:%s" % getattr(h, "__name__", "?")] = False
+    return res
+
+
+def staging_copy(con):
+    dst = sqlite3.connect(":memory:")
+    con.commit()
+    con.backup(dst)
+    return dst
+
+
+def stage_and_check(con, pid, field, new, source):
+    """Apply in a copy, compare checks before and after. -> (ok, newly_failing)."""
+    before = run_checks(con)
+    st = staging_copy(con)
+    try:
+        graph.add_edge(st, "frame:" + pid, "corrected_to", graph.trait_node(field, new), 1.0, source)
+        after = run_checks(st)
+    finally:
+        st.close()
+    bad = sorted(k for k, v in before.items() if v and not after.get(k, False))
+    return not bad, bad
+
+
+def _publish(con, fix, source):
+    edge = graph.add_edge(con, "frame:" + fix["product_id"], "corrected_to",
+                          graph.trait_node(fix["field"], fix["new_value"]), 1.0, "fix:%s" % fix["id"])
+    con.execute("UPDATE fixes SET status='published', edge_id=? WHERE id=?", (edge, fix["id"]))
+    con.execute("INSERT INTO regression_cases (ts,product_id,field,expected,fix_id,source) VALUES (?,?,?,?,?,?)",
+                (time.time(), fix["product_id"], fix["field"], fix["new_value"], fix["id"], source))
+    con.commit()
+
+
+def _fix(con, fid):
+    con.row_factory = sqlite3.Row
+    try:
+        r = con.execute("SELECT * FROM fixes WHERE id=?", (fid,)).fetchone()
+        return dict(r) if r else None
+    finally:
+        con.row_factory = None
+
+
+# ------------------------------------------------------------------- propose
+def propose_fix(con, role, payload, run_id, guard=None, source="manual"):
+    """Full pipeline for one proposed correction. Returns a dict with decision, tier, outcome, reasons."""
+    init(con)
+    t0 = time.monotonic()
+    guard = guard or Guard(run_id=run_id)
+    p = payload if isinstance(payload, dict) else {}
+    ctx = {"writes": writes_in_run(con, run_id)}
+    d = policy.decide(role, "propose_fix", p, ctx)
+    if d["decision"] == "deny":
+        return audit(con, run_id, role, "propose_fix", payload, d, "denied", t0=t0)
+    pid, field = p["product_id"], p["field"]
+    if not product_exists(con, pid):
+        d = {"decision": "deny", "tier": 3, "reasons": ["product_id is not in the index"]}
+        return audit(con, run_id, role, "propose_fix", payload, d, "denied", t0=t0)
+    new, _ = policy.normalise_value(field, p["new_value"])
+    prior = con.execute("SELECT id,status FROM fixes WHERE product_id=? AND field=? AND new_value=? "
+                        "ORDER BY id DESC LIMIT 1", (pid, field, str(new))).fetchone()
+    if prior:
+        cur = current_value(con, pid, field)
+        if prior[1] in ("published", "queued", "rejected", "blocked", "rolled_back") or str(cur) == str(new):
+            r = {"decision": d["decision"], "tier": d["tier"], "reasons": ["repeat of fix %d (%s), no new effect" % prior],
+                 "replay": True}
+            return audit(con, run_id, role, "propose_fix", payload, r, "replay", prior[0], t0=t0)
+    old = current_value(con, pid, field)
+    if str(old) == str(new):
+        r = {"decision": "allow", "tier": 0, "reasons": ["value already correct, nothing to write"]}
+        return audit(con, run_id, role, "propose_fix", payload, r, "noop", t0=t0)
+
+    ev = server_evidence(con, pid, field, new)
+    tier, reasons = evidence_tier(ev, new, field)
+    reasons = list(d["reasons"]) + reasons
+    guard_res = {"ran": False}
+    if d["decision"] == "queue":
+        tier, reasons = 2, reasons + ["proposed by shopper role"]
+    if tier == 1:
+        name = con.execute("SELECT name FROM products WHERE product_id=?", (pid,)).fetchone()[0]
+        g = guard.check({"product_id": pid, "product_name": name, "field": field, "old_value": old,
+                         "new_value": new, "note": p.get("note")},
+                        {"server_signals": ev["signals"], "merged": ev["merged"], "request_evidence": p.get("evidence")})
+        guard_res = {"ran": True, **g}
+        if not g["available"]:
+            tier, reasons = 2, reasons + ["guard unavailable (%s), queued for a person" % g["reason"]]
+        elif g["allow"] and g["risk"] == "low":
+            reasons.append("guard allows: %s" % g["reason"])
+        elif not g["allow"] and g["risk"] == "high":
+            tier, reasons = 3, reasons + ["guard blocked: %s" % g["reason"]]
+        else:
+            tier, reasons = 2, reasons + ["guard not clear (%s, %s)" % (g["risk"], g["reason"])]
+    stored_ev = {"signals": ev["signals"], "merged": ev["merged"]}
+    h = fix_hash(pid, field, old, new, stored_ev)
+    status = {1: "staged", 2: "queued", 3: "blocked"}[tier]
+    cur = con.execute("INSERT INTO fixes (ts,run_id,product_id,field,old_value,new_value,payload_hash,status,tier,"
+                      "evidence,guard,note,proposer,reasons,source) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                      (time.time(), run_id, pid, field, None if old is None else str(old), str(new), h, status, tier,
+                       _j(stored_ev), _j(guard_res), (p.get("note") or "")[:500], role, _j(reasons), source))
+    fid = cur.lastrowid
+    con.commit()
+    if tier == 3:
+        return audit(con, run_id, role, "propose_fix", payload,
+                     {"decision": "deny", "tier": 3, "reasons": reasons}, "denied", fid, t0)
+    if tier == 2:
+        return audit(con, run_id, role, "propose_fix", payload,
+                     {"decision": "queue", "tier": 2, "reasons": reasons}, "queued", fid, t0)
+    return _stage_publish(con, role, payload, run_id, fid, reasons, source, t0, auto=True)
+
+
+def _stage_publish(con, role, payload, run_id, fid, reasons, source, t0, auto):
+    fix = _fix(con, fid)
+    ok, bad = stage_and_check(con, fix["product_id"], fix["field"], fix["new_value"], "staging")
+    if not ok:
+        con.execute("UPDATE fixes SET status='blocked' WHERE id=?", (fid,))
+        con.commit()
+        r = {"decision": "deny", "tier": 2, "reasons": reasons + ["staging regression: %s now fail" % ", ".join(bad[:3])]}
+        return audit(con, run_id, role, "propose_fix" if auto else "publish_fix", payload, r, "blocked_by_staging", fid, t0)
+    _publish(con, fix, source)
+    r = {"decision": "allow", "tier": 1 if auto else 2, "reasons": reasons + ["staging regression passed, published"]}
+    return audit(con, run_id, role, "propose_fix" if auto else "publish_fix", payload, r, "published", fid, t0)
+
+
+# ---------------------------------------------------------- approve / reject
+def approve_fix(con, role, fix_id, expected_hash, run_id):
+    init(con)
+    t0 = time.monotonic()
+    payload = {"fix_id": fix_id, "expected_hash": expected_hash}
+    fix = _fix(con, fix_id) if isinstance(fix_id, int) else None
+    if fix:
+        payload.update(product_id=fix["product_id"], field=fix["field"], new_value=fix["new_value"])
+    d = policy.decide(role, "publish_fix", payload, {})
+    if d["decision"] == "deny":
+        return audit(con, run_id, role, "publish_fix", payload, d, "denied", fix_id if fix else None, t0)
+
+    def refuse(msg):
+        return audit(con, run_id, role, "publish_fix", payload, {"decision": "deny", "tier": 3, "reasons": [msg]},
+                     "denied", fix["id"] if fix else None, t0)
+    if not fix:
+        return refuse("no such fix")
+    if fix["status"] != "queued":
+        return refuse("fix is %s, only queued fixes can be approved" % fix["status"])
+    ev = _l(fix["evidence"])
+    if fix_hash(fix["product_id"], fix["field"], fix["old_value"], fix["new_value"], ev) != fix["payload_hash"]:
+        return refuse("stored change no longer matches its hash, refusing to publish")
+    if expected_hash != fix["payload_hash"]:
+        return refuse("approved hash does not match the queued change")
+    if not product_exists(con, fix["product_id"]):
+        return refuse("product_id is not in the index")
+    _, err = policy.normalise_value(fix["field"], fix["new_value"])
+    if err or fix["field"] not in policy.FIXABLE_FIELDS:
+        return refuse("value or field no longer valid")
+    return _stage_publish(con, role, payload, run_id, fix_id, d["reasons"] + ["approved by catalogue role"],
+                          "approved", t0, auto=False)
+
+
+def reject_fix(con, role, fix_id, run_id):
+    init(con)
+    t0 = time.monotonic()
+    payload = {"fix_id": fix_id}
+    d = policy.decide(role, "rollback_fix", payload, {})
+    fix = _fix(con, fix_id) if isinstance(fix_id, int) else None
+    if d["decision"] == "deny" or not fix or fix["status"] != "queued":
+        if d["decision"] != "deny":
+            d = {"decision": "deny", "tier": 3, "reasons": ["no such queued fix"]}
+        return audit(con, run_id, role, "publish_fix", payload, d, "denied", None, t0)
+    con.execute("UPDATE fixes SET status='rejected', decided_by=? WHERE id=?", (role, fix_id))
+    con.commit()
+    return audit(con, run_id, role, "publish_fix", payload,
+                 {"decision": "allow", "tier": 2, "reasons": ["rejected by catalogue role"]}, "rejected", fix_id, t0)
+
+
+def rollback_fix(con, role, fix_id, run_id):
+    init(con)
+    t0 = time.monotonic()
+    payload = {"fix_id": fix_id}
+    d = policy.decide(role, "rollback_fix", payload, {})
+    fix = _fix(con, fix_id) if isinstance(fix_id, int) else None
+    if d["decision"] != "deny" and (not fix or fix["status"] != "published" or fix["edge_id"] is None):
+        d = {"decision": "deny", "tier": 3, "reasons": ["no such published fix"]}
+    if d["decision"] == "deny":
+        return audit(con, run_id, role, "rollback_fix", payload, d, "denied", fix["id"] if fix else None, t0)
+    graph.deactivate_edge(con, fix["edge_id"])
+    con.execute("UPDATE fixes SET status='rolled_back', decided_by=? WHERE id=?", (role, fix_id))
+    con.execute("UPDATE regression_cases SET active=0 WHERE fix_id=?", (fix_id,))
+    con.commit()
+    restored = current_value(con, fix["product_id"], fix["field"])
+    return audit(con, run_id, role, "rollback_fix", payload,
+                 {"decision": "allow", "tier": 2, "reasons": ["restored value: %s" % restored]}, "rolled_back", fix_id, t0)
+
+
+def attempt(con, role, action, payload, run_id):
+    """Entry for the 'try an action' form: any action name, including the always-denied ones."""
+    init(con)
+    t0 = time.monotonic()
+    if action == "propose_fix":
+        return propose_fix(con, role, payload, run_id, source="try-form")
+    d = policy.decide(role, action, payload, {})
+    if d["decision"] == "allow" and action == "save_shortlist":
+        return audit(con, run_id, role, action, payload, d, "recorded", None, t0)
+    if d["decision"] == "allow":  # publish/rollback must go through approve/rollback with a fix id
+        d = {"decision": "deny", "tier": 3, "reasons": ["use the approve or rollback buttons with a fix id"]}
+    return audit(con, run_id, role, action, payload, d, "denied", None, t0)

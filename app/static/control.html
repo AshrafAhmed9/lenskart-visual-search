@@ -78,7 +78,8 @@ function block(key,query){
   $("empty")&&$("empty").remove();
   const el=document.createElement("div");el.className="blk";
   el.innerHTML=`<div class="q">${esc(query||"")}</div><div class="record"></div><div class="chips"></div><div class="head"></div><div class="steps"></div>`;
-  $("feed").prepend(el);
+  const heading = $("feed").querySelector("h2");
+  if(heading)heading.after(el);else $("feed").prepend(el);
   document.querySelectorAll(".blk.active").forEach(b=>b.classList.remove("active"));
   el.classList.add("active");
   return blocks[key]={el,key,verify:null,contradicted:new Set(),relaxed:false,dead:false,ms:0,q:query,steps:el.querySelector(".steps")};
@@ -232,7 +233,7 @@ async function metrics(){
   }catch(e){}
 }
 setInterval(metrics,2000);metrics();
-fetch("/control/api/passing").then(r=>r.json()).then(j=>{$("passRecord").innerHTML=j.fix_id?`<a href="/control/api/fix/${j.fix_id}" target="_blank" rel="noopener">fix #${j.fix_id}</a>`:"none in this session";}).catch(()=>{$("passRecord").textContent="unavailable";});
+fetch("/control/api/passing").then(r=>r.json()).then(j=>{$("passRecord").innerHTML=j.fix_id?`<button type="button" onclick="inspectFix(${Number(j.fix_id)})">Inspect fix #${j.fix_id}</button>`:"none in this session";}).catch(()=>{$("passRecord").textContent="unavailable";});
 
 // No decorative graph: follow each persisted record in the investigation feed.
 // QR

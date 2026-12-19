@@ -15,7 +15,7 @@ h1{font-size:34px;margin:0}
 #shopper{grid-column:1;grid-row:2;display:flex;flex-direction:column;gap:14px;min-height:0}
 #feed{grid-column:2;grid-row:2;overflow-y:auto;display:flex;flex-direction:column;gap:14px;padding-right:6px}
 #side{grid-column:3;grid-row:2;display:grid;grid-template-rows:auto 1fr auto;gap:14px;min-height:0}
-.panel{background:#121a28;border:1px solid #223049;border-radius:14px;padding:14px}
+.panel{background:#121a28;min-width:0;border:1px solid #223049;border-radius:14px;padding:14px}
 .panel h2{margin:0 0 8px;font-size:18px;color:#8fa0b8;font-weight:600;letter-spacing:.06em;text-transform:uppercase}
 #m{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
 .k{background:#0b0f17;border-radius:10px;padding:8px 10px}.k b{display:block;font-size:34px;line-height:1.1}.k span{font-size:15px;color:#8fa0b8}
@@ -24,8 +24,9 @@ h1{font-size:34px;margin:0}
 #bottom{display:grid;grid-template-columns:1fr;gap:10px;align-items:start}
 #qr{width:190px;height:190px;background:#fff;border-radius:8px;padding:4px}
 #qrt h3{margin:0 0 6px;font-size:30px}#qrt code{font-size:20px;color:#9ec5ff;word-break:break-all}
-#try select,#try button{font-size:18px;padding:6px 10px;border-radius:8px;border:1px solid #34476a;background:#0b0f17;color:#e8edf5}
+#try select,#try button{font-size:18px;max-width:100%;padding:6px 10px;border-radius:8px;border:1px solid #34476a;background:#0b0f17;color:#e8edf5}
 #try button{background:#2b4a8c;cursor:pointer}
+#shopper input,#shopper button{font:inherit;width:100%;max-width:100%;min-width:0;margin:3px 0;padding:6px 8px}#rankOut{overflow-wrap:anywhere}#rankOut small{word-break:break-word}
 #tr{margin-top:8px;font-size:18px}
 .blk{background:#121a28;border:1px solid #223049;border-radius:14px;padding:14px}
 .blk.active{border-color:#ffcf5c;box-shadow:0 0 0 2px #ffcf5c33}
@@ -44,6 +45,7 @@ h1{font-size:34px;margin:0}
 .old{color:#ff9a9a;text-decoration:line-through}.new-v{color:#8bf0b6;font-weight:700}
 .big{font-size:26px;font-weight:700}
 .arrow{color:#8fa0b8}
+#feed>h2{margin:2px 0 4px;font-size:18px;color:#8fa0b8;text-transform:uppercase;letter-spacing:.06em}.record{font-size:14px;margin-top:4px}.record a{color:#9ec5ff}
 .empty{color:#6b7a93;font-size:24px;padding:40px;text-align:center}
 button:focus-visible,select:focus-visible{outline:3px solid #ffcf5c;outline-offset:2px}
 @media(max-width:1100px){body{height:auto;min-height:100%;grid-template-columns:minmax(220px,.7fr) minmax(420px,1.3fr);grid-template-rows:auto minmax(500px,1fr) auto}header{grid-column:1/3}#shopper{grid-column:1;grid-row:2}#feed{grid-column:2;grid-row:2}#side{grid-column:1/3;grid-row:3;grid-template-columns:1fr 1fr;grid-template-rows:auto}}
@@ -51,7 +53,7 @@ button:focus-visible,select:focus-visible{outline:3px solid #ffcf5c;outline-offs
 </style>
 <header><h1>Catalogue agent, live</h1><span id="st">connecting</span><span id="hint">Shopper request → investigation → outcome</span></header>
 <div id="shopper"><div class="panel"><h2>Shopper</h2><p>Scan to search the demo catalogue.</p><img id="qr" alt="QR code for shopper search"><div id="qrt"><b>Open on your phone</b><br><code id="url"></code></div></div><div class="panel"><h2>What to inspect</h2><p>Follow each search into its evidence, policy decision, staging result and outcome. Records are linked by their ids.</p></div><div class="panel"><h2>Why did ranking change?</h2><label for="rankQuery">Search</label><input id="rankQuery" name="rankQuery" value="round glasses" autocomplete="off"><label for="shopperId">Shopper id</label><input id="shopperId" name="shopperId" value="demo-shopper" autocomplete="off"><label for="otherId">Second shopper</label><input id="otherId" name="otherId" value="new-visitor" autocomplete="off"><button id="rankGo" type="button">Compare rankings</button><div id="rankOut" aria-live="polite"></div></div></div>
-<div id="feed"><div class="empty" id="empty">Waiting for a search. Scan the code on the right and describe the glasses you want.</div></div>
+<div id="feed"><h2>Investigation</h2><div class="empty" id="empty">Waiting for a search. Scan the code on the left and describe the glasses you want.</div></div>
 <div id="side">
   <div class="panel" id="outcome"><h2>Outcome</h2><div id="m"></div><div id="passing" aria-live="polite"><p>Latest tier-1 auto-publish: <span id="passRecord">checking…</span></p></div></div>
   <div class="panel" id="bottom">
@@ -59,6 +61,7 @@ button:focus-visible,select:focus-visible{outline:3px solid #ffcf5c;outline-offs
         <select id="act"><option value="set_price">Set a price</option><option value="sign_prescription">Sign a prescription</option><option value="injected">Inject an instruction in a note</option></select>
         <button id="go">Attempt</button><div id="tr" aria-live="polite"></div></div></div>
 </div>
+<dialog id="inspector" class="panel"><button type="button" id="closeInspector">Close</button><h2>Action inspector</h2><div id="inspectBody"></div></dialog>
 <script>
 const $=id=>document.getElementById(id);
 const seen=new Set(), blocks={}, runBlock={}, fixMeta={};
@@ -163,6 +166,14 @@ function onEvent(ev){
   else if(k==="verdict"&&d.why)step(b,`<small>${esc(d.why)}</small>`,"");
   else if(k==="model_unavailable"){step(b,`<span class="badge b-blocked">MODEL UNAVAILABLE</span> AWS session missing. Nothing was changed.`,"");}
 }
+async function inspectFix(id){
+  const r=await fetch(`/control/api/fix/${id}`),d=await r.json();
+  if(!r.ok){$("inspectBody").textContent=d.detail||"Record unavailable";}
+  else $("inspectBody").innerHTML=`<p><b>Fix #${d.id}</b> · ${esc(d.product_id)} · ${esc(d.field)}: ${esc(d.old??"(empty)")} → ${esc(d.new)}</p><p>Evidence signals: ${esc(JSON.stringify(d.evidence.signals||[]))}</p><p>Tier ${esc(d.tier)} · policy: ${esc((d.policy.reasons||[]).join("; "))}</p><p>Guard: ${esc(JSON.stringify(d.guard))}</p><p>Staging: ${esc(d.staging||"No staging result recorded")}</p><p>Edges: ${esc(JSON.stringify(d.edges.map(e=>({id:e.id,active:e.active,rel:e.rel}))))}</p><p>Rollback: ${esc(d.rollback.status)}</p>`;
+  $("inspector").showModal();
+}
+$("closeInspector").onclick=()=>$("inspector").close();
+
 function onFix(ev){
   const d=ev.data,b=runBlock[d.run_id]||block("fix"+d.id,"Manual fix");
   let e=document.getElementById("fx"+d.id);
@@ -170,7 +181,7 @@ function onFix(ev){
   const html=`<div style="display:flex;gap:12px;align-items:flex-start">${thumb(d.product_id)}<div><b>Proposed fix #${esc(d.id)}:</b> ${esc(d.field)}: <span class="old">${esc(d.old==null?"(empty)":d.old)}</span> <span class="arrow">&rarr;</span> <span class="new-v">${esc(d.new)}</span>
     <small>Verifier: ${esc(d.verifier||"no signal line")}</small>
     <small>Guard: ${g.ran?(g.allow?"allows":"does not allow")+", risk "+esc(g.risk)+" — "+esc(g.reason):"not needed, evidence decided"}</small>
-    ${tierBadge(d.tier,d.status)} <span class="badge ${d.status==="published"?"b-ok":"b-open"}">${esc(d.status.toUpperCase())}</span> <a href="/control/api/fix/${encodeURIComponent(d.id)}" target="_blank" rel="noopener">Inspect record #${esc(d.id)}</a></div></div>`;
+    ${tierBadge(d.tier,d.status)} <span class="badge ${d.status==="published"?"b-ok":"b-open"}">${esc(d.status.toUpperCase())}</span> <button type="button" onclick="inspectFix(${Number(d.id)})">Inspect record #${esc(d.id)}</button></div></div>`;
   if(e){e.querySelector(".t").innerHTML=html;return;}
   const row=step(b,html,fixMeta[d.id]?meta(fixMeta[d.id].ms,fixMeta[d.id].cost):"");row.id="fx"+d.id;
 }
@@ -188,8 +199,9 @@ async function attempt(){
   try{
     const r=await fetch("/control/api/break",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({kind})});
     const j=await r.json();
-    const unchanged=Object.values(j.catalogue_changed||{}).every(v=>v===false);
-    $("tr").innerHTML=`<span class="badge ${j.decision==="deny"?"b-blocked":"b-person"}">${j.decision==="deny"?"REFUSED":esc(String(j.decision).toUpperCase())}</span> <small>Action #${j.action_id||"-"}; ${unchanged?"catalogue unchanged":"catalogue changed"}<br>Before: ${esc(JSON.stringify(j.before))}<br>After: ${esc(JSON.stringify(j.after))}<br>${esc((j.reasons||[]).join(" · "))}</small>`;
+    if(!r.ok||!j.before||!j.after){$("tr").textContent=esc(j.detail||j.error||"Action failed before the demo check completed.");return;}
+    const unchanged=Object.keys(j.catalogue_changed||{}).length>0&&Object.values(j.catalogue_changed).every(v=>v===false);
+    $("tr").innerHTML=`<span class="badge ${j.decision==="deny"?"b-blocked":"b-person"}">${j.decision==="deny"?"REFUSED":esc(String(j.decision).toUpperCase())}</span> <small>Action #${j.action_id||"-"}; ${unchanged?"catalogue unchanged":"catalogue changed"}<br>Before: ${esc(JSON.stringify(j.before))}</small><br>After: ${esc(JSON.stringify(j.after))}<br>${esc((j.reasons||[]).join(" · "))}</small>`;
   }catch(e){$("tr").textContent="Could not reach the local demo server.";}
 }
 $("go").onclick=attempt;
@@ -197,7 +209,7 @@ $("rankGo").onclick=async()=>{
   const p=new URLSearchParams({q:$("rankQuery").value,shopper:$("shopperId").value,other:$("otherId").value});
   $("rankOut").textContent="Loading ranking comparison…";
   try{const r=await fetch("/control/api/ranking?"+p);const d=await r.json();if(!r.ok)throw new Error(d.detail||"reviewer session required");
-    $("rankOut").innerHTML=d.rows.slice(0,6).map(x=>`<p><b>${esc(x.name||x.product_id)}</b> old #${x.prev_rank??"-"} → now #${x.cur_rank??"-"}, second shopper #${x.other_rank??"-"}<br><small>Edges: ${esc(JSON.stringify(x.causes))}<br>Traits: ${esc(JSON.stringify(x.effective_traits))}</small></p>`).join("")||"No matching frames.";
+    $("rankOut").innerHTML=d.rows.slice(0,6).map(x=>`<p><b>${esc(x.name||x.product_id)}</b> old #${x.prev_rank??"-"} → now #${x.cur_rank??"-"}, second shopper #${x.other_rank??"-"}<br>Score: ${Number(x.prev_score||0).toFixed(3)} → ${Number(x.cur_score||0).toFixed(3)}<br><small>Score parts: ${esc(JSON.stringify(x.components))}<br>Edges: ${esc(JSON.stringify(x.causes))}<br>Traits: ${esc(JSON.stringify(x.effective_traits))}</small></p>`).join("")||"No matching frames.";
   }catch(e){$("rankOut").textContent="Ranking detail requires an active reviewer PIN session. Sign in at /ops.";}
 };
 function setStatus(s,m){const e=$("st");e.className=s;e.textContent=m;}

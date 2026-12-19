@@ -1,0 +1,67 @@
+# Lenskart eyewear search by look
+
+Shoppers don't search for "acetate, full rim, SKU 4471". They search for "clear frames", "soft pastel pink", "something between round and square", "a frame for a party". A catalogue has colour and shape fields, but nothing about transparency, pastel, shape blends or style. This project reads the product photos, writes those missing fields down with a confidence, and uses them in search. When a search finds nothing, it records the failed search, looks at the frames that might have been the answer, and fixes the labels itself if the evidence is strong enough. Anything weaker goes to a person.
+
+It's built for two people: a shopper who describes frames in their own words (English, Hinglish, typos), and a catalogue reviewer who needs to trust what the system changed.
+
+## Run it
+
+You need Python 3.12, [uv](https://docs.astral.sh/uv/), and `curl`. The Lenskart CDN refuses Python HTTP clients, so photos are fetched with curl.
+
+```
+uv run python -m app.ingest your_catalogue.csv --db data/app.db
+APP_DB=data/app.db uv run uvicorn app.main:app --port 8000
+```
+
+Open http://127.0.0.1:8000. The ingest command fetches photos, loads and cleans the catalogue, tags every frame from its photos, and builds the index. It is resumable: run it again after a failure and finished frames are skipped. Add `--no-tag` to load the catalogue without any model calls. Tagging uses Amazon Bedrock through an AWS profile named by `AWS_PROFILE_NAME` (see `.env.example`) and stops at a hard spend cap (`--cap`, default $2).
+
+Other pages: `/ops` for the reviewer queue (set `REVIEWER_PIN` to sign in), `/label` for hand labelling, `/judge` for blind judging of search results. Tests: `uv run pytest -q`.
+
+## How it works
+
+Tagging. Each frame gets two blind model calls, one per photo, with a strict JSON schema. The model never sees the name, colour or any catalogue field, and text inside a photo is treated as data. The answers are merged with pixel measurements: colour family and pastel level are checked against the pixels, and two photos that disagree lower the confidence instead of picking a winner. A side photo that shows a person, a case, or an exact profile can't show shape or transparency, so those traits come from the front photo with reduced confidence. The same call also returns style and occasion words, a decoration type, and what kind of item the photo shows.
+
+Search. The query is parsed by a deterministic lexicon parser (English, Hinglish, typos, negation, "between round and square", prices, prescriptions). Words like "party", "office", "shaadi" or "funky" become preferences, never hard filters. Hard conditions filter first, then a weighted score ranks what's left. A photo tag replaces the catalogue value only when its confidence is at least 0.8 and it isn't flagged for review; each card says which source it used. Every result is checked again by separate code that re-tests each condition. Style cards say why, for example "Suggestion, party: glossy red, bold cat eye. A model's opinion from the photo, confidence 0.8". Photos in a search are matched with CLIP embeddings, and a photo that doesn't resemble any frame fitting your words is ignored and the page says so.
+
+Dead-end loop. A search that returns nothing, or only after dropping a condition, is saved with the full request (words, size, face shape, prescription). A repair pass tags up to 20 candidate frames, proposes label fixes, asks a second model from a different provider whether the evidence supports each one, and replays the original request. It's marked fixed only if the replay returns frames that meet every condition. If no frame could be tagged, it stays open to retry instead of claiming the shop doesn't stock it.
+
+Guard and policy. Every proposed fix goes through a written policy. Tier 1 (auto-publish) needs two distinct photo signals that agree, nothing against it, confidence at least 0.8, a passing regression check on a staging copy, and a yes from the guard model. The guard sees the product name and notes as quoted data and refuses embedded instructions. Everything else is queued for a reviewer. Catalogue rows are never edited: a fix is a graph edge that can be rolled back, and publishing is one transaction. Signed-out visitors see counts only on `/ops`, and the customer lookup never returns a prescription unless a reviewer is signed in.
+
+Traces and budgets. Every model call writes a row (model, tokens, cost, latency, attempts) and every search stores its steps at `/api/trace/<run_id>`. Bulk tagging and runtime calls (guard, repair, parser) have separate budgets so one can't starve the other. The remaining runtime budget is printed at startup and shown on `/ops`.
+
+Evals. `eval/queries.jsonl` has 29 queries. 16 can be scored against catalogue fields, and `uv run python -m eval.run --system ours|keyword|filter` scores them. Photo-only queries are scored against hand labels where a returned frame has one, and the rest are marked unjudged with a count. `uv run python -m eval.tag_accuracy` scores tags against labels, dev and test apart, with Wilson intervals. `/judge` and `uv run python -m eval.judged` score keyword, filter and our system blind, from a pooled list where the judge can't see which system returned a frame.
+
+## Numbers
+
+All from 755 frames with a front photo, tagged by Claude Haiku 5.5 on Bedrock.
+
+- Cost and speed: $1.04 for the whole catalogue (1,464 calls, about $0.0014 a frame). Per call, median 3.8 s and 95th percentile 4.6 s. 755 frames took 12 minutes with 8 workers and no throttling.
+- Tags against 60 hand labels (20 dev, 40 test, one test item excluded as a lens case). Test results, right out of total:
+
+  | trait | test |
+  |---|---|
+  | pastel | 34/39 |
+  | shape (either labelled shape) | 31/37 |
+  | colour, "multi" counts a second colour | 23/39 |
+  | colour, strict | 15/39 |
+  | transparency | 21/39 |
+  | shape blend | 7/37 |
+
+- Catalogue colour against the same labels is worse than the photo: 10/40 on test, against 23/39 for the photo tags.
+- One real repair on a copy of the database, 5 frames, real tagger and guard: "translucent red cat eye frames" went from 0 matching frames to 2. 4 fixes published, $0.010, 21 seconds.
+- Parser: the deterministic parser got 28/28 expected conditions on 10 messy requests. Nova Lite got 20/28, taking about 1 second and $0.00007 a query. The deterministic parser stays the default.
+- Catalogue-scored eval on the tagged database: 14 of 16. The two misses are catalogue errors (a "gunmetal" round frame that is black, pink frames listed as "transparent"), found by looking at the photos.
+
+## Limits
+
+- Transparency is weak on the held-out labels (21/39) even though it was 18/20 on dev. I haven't found why.
+- Shape blend is 7/37. People label a second shape ("round plus oval") much more often than the model offers one, and no threshold fixed it. Treat blend results as rough.
+- Style and occasion are the model's opinion from a photo. Cards call them suggestions, and they only ever nudge ranking. They have no ground truth.
+- Face-shape advice follows common eyewear guidance. It isn't learned: the purchase data has no face signal.
+- The tagger marks the case and cloth photos in this catalogue as non-frames with high confidence, and hides them from shoppers. A reviewer can show any of them again on `/ops`.
+- Colour is hard where a frame has two colours. The tag keeps a main and a secondary colour, and hand labels use "multi".
+- Models and prices: Haiku 5.5 tags, Nova Pro guards, from the Bedrock price list on the day it was measured. Prices change.
+
+## Data
+
+The Lenskart catalogue, photos, customers and labels are not in this repository. Bring your own CSV with the same columns (`product_id`, `product_name`, `frame_shape`, `frame_color`, `image_url`, `side_image_url`, and so on, see `app/catalog.py`). Keys and AWS credentials are never stored here.

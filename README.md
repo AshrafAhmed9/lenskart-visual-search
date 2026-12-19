@@ -64,7 +64,7 @@ The sample is small, and query-frame pairs overlap, so these scores are descript
 
 By query type, style queries (4) scored ours 4/4, keyword 0/4, and filter 0/4. Visual-metadata queries (9: transparency, pastel, hybrid shapes) scored ours 7/9, keyword 5/9, and filter 4/9. Ours had 35/35 judged yes frames on these visual queries; keyword and filter each had 29/45. Ours missed the four-yes success threshold on two visual queries. The overall success difference is based on 13 queries and one judge.
 - Parser: the deterministic parser got 28/28 expected conditions on 10 messy requests. Nova Lite got 20/28, taking about 1 second and $0.00007 a query. The deterministic parser stays the default.
-- Catalogue-scored eval on the tagged database: 14 of 16. The two misses are catalogue errors (a "gunmetal" round frame that is black, pink frames listed as "transparent"), found by looking at the photos.
+- Catalogue-scored eval on the tagged database: 13 of 16, precision@5 0.91. The three misses are q01 ("red cat eye frames": we won't call pink-named frames red, but the eval's gold set trusts the catalogue colour), q22 (a Hinglish query) and q24 (the "gunmetall" typo, where the tags disagree).
 
 ## Unit economics
 

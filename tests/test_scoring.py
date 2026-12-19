@@ -58,12 +58,13 @@ def test_visual_conditions_unscored_and_avoid_semantics():
 
 def test_queries_file_is_public_safe_and_complete():
     qs = load_queries()
-    assert len(qs) == 25
+    assert len(qs) == 29
     raw = (Path(__file__).parent.parent / "eval/queries.jsonl").read_text()
     assert "SYN-" not in raw
     cats = {q["category"] for q in qs}
     assert {"colour", "transparency", "pastel", "in_between_shape", "size", "negation",
-            "hinglish", "typo", "impossible"} <= cats
+            "hinglish", "typo", "impossible", "style"} <= cats
+    assert all(not is_scorable(q) for q in qs if q["category"] == "style")  # judged blind only
     assert {q["split"] for q in qs} <= {"dev", "test"}
 
 
@@ -91,3 +92,13 @@ def test_bootstrap_interval_contains_estimate():
     rows = [{"success": i % 2 == 0, "hits": 0, "returned": 0} for i in range(20)]
     lo, hi = bootstrap(rows, lambda r: sum(x["success"] for x in r) / len(r))
     assert lo <= 0.5 <= hi
+
+
+def test_human_judge_counts_unlabelled_as_unjudged_and_skips_style():
+    from eval.run import human_judge
+    q = {"category": "transparency", "must": [{"field": "transparency", "values": ["transparent"]}], "avoid": []}
+    labels = {"a": {"transparency": "transparent", "colour": "clear", "pastel": "no", "shape": "round"},
+              "b": {"transparency": "opaque", "colour": "black", "pastel": "no", "shape": "round"}}
+    assert human_judge(q, ["a", "b", "c"], labels) == {"judged": 2, "hits": 1, "unjudged": 1}
+    assert human_judge({**q, "category": "style"}, ["a"], labels) is None
+    assert human_judge(q, ["a"], {}) is None

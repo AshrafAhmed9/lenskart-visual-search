@@ -43,7 +43,49 @@ def succ(rows):
     return sum(r["success"] for r in rows) / len(rows)
 
 
-def evaluate(system, queries, products):
+VISUAL = {"transparency", "pastel", "in_between_shape", "style"}
+LABEL_FIELDS = {"transparency", "colour", "pastel", "shape", "shape_blend"}
+
+
+def _cond_ok(cond, lab):
+    """Does a human label satisfy this condition? None when the label cannot say."""
+    f, v = cond["field"], cond["values"]
+    if f in ("color", "colour"):
+        return lab["colour"] in v or (lab["colour"] == "clear" and "transparent" in v)
+    if f == "transparency":
+        return lab["transparency"] in v
+    if f == "pastel":
+        return None if lab["pastel"] == "unsure" else (lab["pastel"] == "yes") == ("yes" in v)
+    if f == "shape":
+        names = {x.replace("_", " ") for x in v}
+        return lab["shape"] in names or (lab.get("shape2") in names)
+    if f == "shape_blend":
+        pairs = {frozenset(x.replace("_", " ") for x in b.split("-")) for b in v}
+        return bool(lab.get("shape2")) and frozenset((lab["shape"], lab["shape2"])) in pairs
+    return None
+
+
+def human_judge(q, returned, labels):
+    """Score a visual query's returned frames against human labels. A frame without a label is unjudged.
+    Style/occasion queries are never scored here: they are opinions, judged blind (see --judging-list)."""
+    if q["category"] not in VISUAL or q["category"] == "style" or not labels:
+        return None
+    conds = [(c, True) for c in q["must"] if c["field"] in LABEL_FIELDS | {"color"}] + \
+            [(c, False) for c in q["avoid"] if c["field"] in LABEL_FIELDS | {"color"}]
+    judged = hits = 0
+    for pid in returned:
+        lab = labels.get(pid)
+        if not lab:
+            continue
+        res = [(_cond_ok(c, lab), want) for c, want in conds]
+        if any(r is None for r, _ in res):
+            continue
+        judged += 1
+        hits += all(r == want for r, want in res)
+    return {"judged": judged, "hits": hits, "unjudged": len(returned) - judged}
+
+
+def evaluate(system, queries, products, labels=None):
     out = []
     for q in queries:
         t = time.perf_counter()
@@ -55,6 +97,7 @@ def evaluate(system, queries, products):
         out.append({"id": q["id"], "category": q["category"], "split": q["split"],
                     "returned_ids": [] if res.no_match else res.ids[:TOP_K],
                     "no_match": res.no_match, "latency_ms": ms, "scored": s is not None,
+                    "human": human_judge(q, [] if res.no_match else res.ids[:TOP_K], labels),
                     **(s or {})})
     return out
 
@@ -79,7 +122,15 @@ def summarise(rows):
             "precision_at_5": p5(scored) if scored else None, "precision_ci95": ci_p,
             "latency_ms_median": statistics.median(lat),
             "latency_ms_p95": lat[min(len(lat) - 1, int(0.95 * len(lat)))],
-            "per_category": per_cat}
+            "per_category": per_cat, "human": human_summary(rows)}
+
+
+def human_summary(rows):
+    hs = [r["human"] for r in rows if r.get("human")]
+    unj = sum(len(r["returned_ids"]) for r in rows if r["category"] in VISUAL and r["category"] != "style"
+              and not r.get("human"))
+    return {"queries": len(hs), "judged": sum(h["judged"] for h in hs), "hits": sum(h["hits"] for h in hs),
+            "unjudged": sum(h["unjudged"] for h in hs) + unj}
 
 
 def report(name, s):
@@ -95,7 +146,40 @@ def report(name, s):
               f"  95% CI [{s['precision_ci95'][0]:.2f}, {s['precision_ci95'][1]:.2f}]")
     print(f"Unscored queries     {s['unscored']}")
     print(f"Latency ms           median {s['latency_ms_median']:.1f}, p95 {s['latency_ms_p95']:.1f}")
+    h = s.get("human")
+    if h and h["queries"]:
+        print(f"\nVisual queries vs human labels: {h['hits']}/{h['judged']} returned frames judged right "
+              f"({h['queries']} queries); {h['unjudged']} returned frames unjudged (no label).")
+    elif h is not None:
+        print("\nVisual queries vs human labels: none labelled yet; all visual results unjudged.")
     print("\n" + NOTE)
+
+
+def build_judging_list(db, products, queries, out_dir, seed=20261219):
+    """Top 5 from keyword, filter and ours for every visual query, merged per query, deduplicated, shuffled.
+    pool.json is what a judge sees (query text and frame ids only); pool.key.json says which system returned what."""
+    from eval.ours import OursSearch
+    systems = {"keyword": SYSTEMS["keyword"](products), "filter": SYSTEMS["filter"](products),
+               "ours": OursSearch(db)}
+    rng = random.Random(seed)
+    pool, key = [], {}
+    for q in queries:
+        if q["category"] not in VISUAL:
+            continue
+        got = {}
+        for name, sysm in systems.items():
+            r = sysm.search(q["text"])
+            for pid in ([] if r.no_match else r.ids[:TOP_K]):
+                got.setdefault(pid, []).append(name)
+        ids = sorted(got)
+        rng.shuffle(ids)
+        pool.append({"query_id": q["id"], "query": q["text"], "frames": ids})
+        key[q["id"]] = {pid: got[pid] for pid in ids}
+    Path(out_dir).mkdir(parents=True, exist_ok=True)
+    (Path(out_dir) / "pool.json").write_text(json.dumps(pool, indent=1))
+    (Path(out_dir) / "pool.key.json").write_text(json.dumps(key, indent=1))
+    print(f"Wrote {len(pool)} queries, {sum(len(p['frames']) for p in pool)} frames to {out_dir}/pool.json "
+          f"(system key in pool.key.json: do not show it to judges).")
 
 
 def main():
@@ -104,15 +188,25 @@ def main():
     ap.add_argument("--db", default=DEFAULT_DB)
     ap.add_argument("--queries", default=str(QUERIES))
     ap.add_argument("--out", default="data/runs")
+    ap.add_argument("--labels", default="data/labels.jsonl", help="human labels; judged where a returned frame has one")
+    ap.add_argument("--no-labels", action="store_true")
+    ap.add_argument("--judging-list", metavar="DIR", help="write a blind pooled judging list there and stop")
     a = ap.parse_args()
     products = load_products(a.db)
     queries = load_queries(a.queries)
+    if a.judging_list:
+        build_judging_list(a.db, products, queries, a.judging_list)
+        return
+    labels = {}
+    if not a.no_labels and Path(a.labels).exists():
+        from eval.tag_accuracy import read_labels
+        labels = read_labels(a.labels)
     if a.system == "ours":
         from eval.ours import OursSearch
         system = OursSearch(a.db)
     else:
         system = SYSTEMS[a.system](products)
-    rows = evaluate(system, queries, products)
+    rows = evaluate(system, queries, products, labels)
     s = summarise(rows)
     report(a.system, s)
     Path(a.out).mkdir(parents=True, exist_ok=True)

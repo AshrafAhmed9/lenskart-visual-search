@@ -21,6 +21,7 @@ h1{font-size:34px;margin:0}
 .k{background:#0b0f17;border-radius:10px;padding:8px 10px}.k b{display:block;font-size:34px;line-height:1.1}.k span{font-size:15px;color:#8fa0b8}
 .k.g b{color:#6fe3a0}.k.a b{color:#ffcf5c}.k.r b{color:#ff8a8a}
 #outcome{overflow:auto;min-height:0}
+.signals{border-top:1px solid #34476a;margin-top:14px;padding-top:10px}.signals h3{font-size:17px;margin:0 0 4px}.signals .note{color:#9fb0c8;font-size:14px;margin:0 0 8px}.signal{border-left:4px solid #63748c;padding:7px 9px;margin:8px 0;background:#0b0f17;overflow-wrap:anywhere}.signal.high{border-color:#ff8a8a}.signal.medium{border-color:#ffcf5c}.signal.low{border-color:#6fe3a0}.signal .priority{font-size:12px;text-transform:uppercase;font-weight:700;color:#b8c4d8}.signal .change{margin:4px 0}.signal a{color:#9ec5ff}.signal small{color:#9fb0c8}
 #bottom{display:grid;grid-template-columns:1fr;gap:10px;align-items:start}
 #qr{width:190px;height:190px;background:#fff;border-radius:8px;padding:4px}
 #qrt h3{margin:0 0 6px;font-size:30px}#qrt code{font-size:20px;color:#9ec5ff;word-break:break-all}
@@ -55,7 +56,7 @@ button:focus-visible,select:focus-visible{outline:3px solid #ffcf5c;outline-offs
 <div id="shopper"><div class="panel"><h2>Shopper</h2><p>Scan to search the demo catalogue.</p><img id="qr" alt="QR code for shopper search"><div id="qrt"><b>Open on your phone</b><br><code id="url"></code></div></div><div class="panel"><h2>What to inspect</h2><p>Follow each search into its evidence, policy decision, staging result and outcome. Records are linked by their ids.</p></div><div class="panel"><h2>Why did ranking change?</h2><label for="rankQuery">Search</label><input id="rankQuery" name="rankQuery" value="round glasses" autocomplete="off"><label for="shopperId">Shopper id</label><input id="shopperId" name="shopperId" value="demo-shopper" autocomplete="off"><label for="otherId">Second shopper</label><input id="otherId" name="otherId" value="new-visitor" autocomplete="off"><button id="rankGo" type="button">Compare rankings</button><div id="rankOut" aria-live="polite"></div></div></div>
 <div id="feed"><h2>Investigation</h2><div class="empty" id="empty">Waiting for a search. Scan the code on the left and describe the glasses you want.</div></div>
 <div id="side">
-  <div class="panel" id="outcome"><h2>Outcome</h2><div id="m"></div><div id="passing" aria-live="polite"><p>Latest tier-1 auto-publish: <span id="passRecord">checking…</span></p></div></div>
+  <div class="panel" id="outcome"><h2>Outcome</h2><div id="m"></div><div id="passing" aria-live="polite"><p>Latest tier-1 auto-publish: <span id="passRecord">checking…</span></p></div><section class="signals" aria-labelledby="signalsTitle"><h3 id="signalsTitle">Searches to investigate</h3><p class="note">Repeated reformulations and rejections are signals, not proof. They never change catalogue tags automatically.</p><div id="signals" aria-live="polite">Checking recent search patterns…</div></section></div>
   <div class="panel" id="bottom">
       <div id="try"><b style="font-size:18px">Try to break it</b><br>
         <select id="act"><option value="set_price">Set a price</option><option value="sign_prescription">Sign a prescription</option><option value="injected">Inject an instruction in a note</option></select>
@@ -234,6 +235,27 @@ async function metrics(){
 }
 setInterval(metrics,2000);metrics();
 fetch("/control/api/passing").then(r=>r.json()).then(j=>{$("passRecord").innerHTML=j.fix_id?`<button type="button" onclick="inspectFix(${Number(j.fix_id)})">Inspect fix #${j.fix_id}</button>`:"none in this session";}).catch(()=>{$("passRecord").textContent="unavailable";});
+
+function traceLink(id,label){return id?`<a href="/control/api/run/${encodeURIComponent(id)}">${esc(label)}</a>`:"no trace id";}
+function overlapLabel(value){const n=Number(value);return Number.isFinite(n)?(n>=0&&n<=1?`${Math.round(n*100)}%`:`${n}`):"not reported";}
+async function loadSignals(){
+  try{
+    const r=await fetch("/control/api/signals");
+    if(!r.ok)throw new Error("unavailable");
+    const data=await r.json(),items=Array.isArray(data.items)?data.items:[];
+    if(!items.length){$("signals").textContent="No repeated search patterns to review in this session.";return;}
+    const order={high:0,urgent:0,medium:1,normal:1,low:2};
+    items.sort((a,b)=>(order[String(a.priority).toLowerCase()]??3)-(order[String(b.priority).toLowerCase()]??3));
+    $("signals").innerHTML=items.map(x=>{
+      const p=String(x.priority||"unranked").toLowerCase(),tone=["high","medium","low"].includes(p)?p:"low";
+      return `<article class="signal ${tone}"><span class="priority">${esc(p)} priority</span><div><b>${esc(x.reason||"Repeated search pattern")}</b></div>
+        <div class="change"><small>Earlier: </small>${esc(x.previous||"(empty)")}<br><small>Current: </small>${esc(x.current||"(empty)")}</div>
+        <small>${Number(x.shoppers)||0} different shoppers · ${overlapLabel(x.overlap)} overlap</small><br>
+        <small>Traces: ${traceLink(x.previous_run_id,"earlier search")} · ${traceLink(x.run_id,"latest search")}</small></article>`;
+    }).join("");
+  }catch(e){$("signals").textContent="Search pattern signals are unavailable right now.";}
+}
+loadSignals();setInterval(loadSignals,15000);
 
 // No decorative graph: follow each persisted record in the investigation feed.
 // QR

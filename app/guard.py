@@ -15,7 +15,7 @@ import time
 
 import httpx
 
-from app.llm import BEDROCK_CAP_USD, spent_usd, provider, PRICES, SPEND_CAP_USD, TRACES_SQL, bedrock_client, converse_forced, MissingKeyError, cost_usd, load_key
+from app.llm import BEDROCK_CAP_USD, REPAIR_DAILY_BUDGET_USD, spent_usd, provider, PRICES, SPEND_CAP_USD, TRACES_SQL, bedrock_client, converse_forced, MissingKeyError, cost_usd, load_key, repair_spent_today
 
 MODEL = "claude-haiku-5-5"
 # LLM_PROVIDER=bedrock: use a model from a different provider than the tagger (Claude tags, Nova guards).
@@ -69,6 +69,7 @@ class Guard:
         if self.bedrock and cap == SPEND_CAP_USD:
             self.cap = BEDROCK_CAP_USD
         self._client = None
+        self.repair_budget = REPAIR_DAILY_BUDGET_USD if run_id.startswith("dead-end-") else None
 
     def _bedrock(self, payload):
         """Same (code, body) shape as the Anthropic path; the verdict comes back as a forced tool call."""
@@ -128,6 +129,15 @@ class Guard:
             return {**down, "reason": "guard disabled"}
         if self._spent() >= self.cap:
             return {**down, "reason": "spend cap reached"}
+        if self.repair_budget is not None and self.run_id.startswith("dead-end-"):
+            con = sqlite3.connect(self.db_path) if self.db_path else None
+            try:
+                spent = repair_spent_today(con) if con else 0.0
+            finally:
+                if con:
+                    con.close()
+            if spent + 0.05 > self.repair_budget:
+                return {**down, "reason": "daily repair budget reserve reached"}
         data = json.dumps({"change": change, "evidence": evidence}, ensure_ascii=True, default=str)
         payload = {"model": self.model, "max_tokens": 200, "system": SYSTEM, "output_config": {"format": OUTPUT_FORMAT},
                    "messages": [{"role": "user", "content": "<data>%s</data>" % data}]}

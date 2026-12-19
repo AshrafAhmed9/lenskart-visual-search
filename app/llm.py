@@ -34,6 +34,7 @@ PRICES = {
     "us.amazon.nova-pro-v1:0": (0.80, 3.20),     # Nova Pro (Price List API, USE1-NovaPro-input/output-tokens, per 1K x 1000)
 }
 BEDROCK_CAP_USD = 1.0
+REPAIR_DAILY_BUDGET_USD = float(os.environ.get("REPAIR_DAILY_BUDGET_USD", "1.00"))  # dead-end worker, per local day
 BEDROCK_ACCOUNT = "866300845120"
 BEDROCK_REGION = "us-east-1"
 # Reasoning effort sent to gpt-6-luna. The model page lists none/low/medium/...;
@@ -72,6 +73,17 @@ def budget(db_path, runtime_cap=None, index_cap=2.0):
     cap = BEDROCK_CAP_USD if runtime_cap is None else runtime_cap
     return {"runtime_cap": cap, "runtime_spent": round(rt, 4), "runtime_left": round(max(0.0, cap - rt), 4),
             "index_cap": index_cap, "index_spent": round(ix, 4)}
+
+
+def repair_spent_today(con):
+    """Logged cost of dead-end repair runs since local midnight (they log under run ids 'dead-end-...')."""
+    t = time.localtime()
+    midnight = time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1))
+    try:
+        return float(con.execute("SELECT COALESCE(SUM(cost_usd),0) FROM traces WHERE run_id LIKE 'dead-end-%' "
+                                 "AND ts>=?", (midnight,)).fetchone()[0] or 0.0)
+    except sqlite3.Error:
+        return 0.0
 
 
 class SpendCapError(RuntimeError):
@@ -137,6 +149,7 @@ class LLM:
         self._post = post or self._http_post
         self.timeout, self.max_attempts, self.backoff, self.cap = timeout, max_attempts, backoff, cap
         self.scope = scope
+        self.repair_budget = REPAIR_DAILY_BUDGET_USD
         self._sleep = sleep
         self._lock = threading.Lock()
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
@@ -194,6 +207,13 @@ class LLM:
         provider is summarised in one traces row."""
         if model not in PRICES:
             raise ValueError(f"no price for model {model}")
+        if self.run_id.startswith("dead-end-"):
+            # Reserve for one worst-case photo call before sending it. Tagger and
+            # guard calls share the run id, so this bounds each call against the
+            # same local-day repair budget instead of checking only between jobs.
+            repair_cap = self.repair_budget
+            if repair_spent_today(self._con) + 0.05 > repair_cap:
+                raise SpendCapError("daily repair budget reserve reached")
         if self.spend() >= self.cap:
             raise SpendCapError(f"spend cap ${self.cap:.2f} reached")
         payload = self._payload(model, system, user_text, images, schema, schema_name, max_output_tokens)

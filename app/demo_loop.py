@@ -12,7 +12,7 @@ import sqlite3
 import tempfile
 from pathlib import Path
 
-from app import config, fakes, repair
+from app import catalog, config, deadends, fakes, repair, tagging
 from app.search import Engine
 
 
@@ -84,6 +84,80 @@ def serve_control(db, port=8010):
                            env=env)
 
 
+class _Scripted:
+    """Tagger stand-in for the break-case demo: answers per frame id, makes no network calls."""
+    simulated = True
+    label = fakes.FAKE_LABEL
+    ANSWERS = {"F1": ("pink", 0.9), "F2": ("pink", 0.1), "F3": ("blue", 0.2)}
+
+    def call_json(self, step, model, system, user_text, images, schema, schema_name="out", ref="", **kw):
+        colour, pastel = self.ANSWERS[ref]
+        d = {t: {"value": tagging.ENUMS[t][0], "confidence": 0.8} for t in tagging.CATEGORICAL}
+        d["colour"] = {"value": colour, "confidence": 0.8}
+        d["pastel"] = {"value": pastel, "confidence": 0.8}
+        d["shape"] = {"weights": {s: float(s == "round") for s in tagging.SHAPES}, "confidence": 0.8}
+        return d
+
+    def spend(self):
+        return 0.0
+
+
+def tiny_demo_db(tmp):
+    """Three frames (two pink, one blue) with distinct images, marked as a demo copy."""
+    from PIL import Image
+    db = str(Path(tmp) / "break.db")
+    c = sqlite3.connect(db)
+    c.executescript(catalog.SCHEMA)
+    for n, (pid, colour) in enumerate([("F1", "pink"), ("F2", "pink"), ("F3", "blue")]):
+        paths = []
+        for v in ("front", "side"):
+            p = Path(tmp) / ("%s_%s.png" % (pid, v))
+            Image.new("RGB", (24, 16), (250, 250 - (v == "side") * 5, 250 - n)).save(p)
+            paths.append(str(p))
+        c.execute("INSERT INTO products (product_id,name,color,colors,shape,rim,front_path,side_path,size_group,size) "
+                  "VALUES (?,?,?,?,?,?,?,?,?,?)", (pid, "%s frame %s" % (colour.title(), pid), colour,
+                                                   json.dumps([colour]), "round", "full rim", paths[0], paths[1],
+                                                   "medium", "medium"))
+    config.mark_demo(c)
+    c.commit()
+    c.close()
+    return db
+
+
+def break_case_demo(db=None, query="pastel pink frames", out=print):
+    """Repair a dead end so it leaves an active case, then stage a correction that contradicts it and show
+    staging refusing it. Works on a throwaway database; --db PATH uses a copy of that database instead."""
+    tmp = tempfile.mkdtemp(prefix="lens-break-")
+    if db:
+        work = make_demo_copy(db, str(Path(tmp) / "copy.db"))
+    else:
+        work = tiny_demo_db(tmp)
+    out("=== SIMULATED: scripted fake tagger and rule-based guard, no paid calls, throwaway demo database ===")
+    Engine(work).search(query)
+    con = sqlite3.connect(work)
+    try:
+        de = con.execute("SELECT id FROM dead_ends ORDER BY id LIMIT 1").fetchone()
+        if de:
+            res = deadends.repair(con, de[0], fakes.FakeGuard(), _Scripted() if not db else fakes.PixelVision(),
+                                  run_id="break-demo")
+            out("[1] dead end #%d repaired: %s; cases: %s" % (de[0], res["status"], res["cases"]))
+        case = con.execute("SELECT id FROM search_cases WHERE status='active' ORDER BY id LIMIT 1").fetchone()
+        if not case:
+            out("no active case to break")
+            return 1
+        r = deadends.break_case(con, case[0])
+        out("[2] staging a correction that contradicts case %d: set %s of %s to %r" % (
+            r["case_id"], r["field"], r["frame_id"], r["new_value"]))
+        out("[3] %s" % ("REJECTED by staging" if r["rejected"] else "NOT REJECTED"))
+        out("    %s" % r["assertion"])
+        out("    failing checks: %s" % r["failed_checks"])
+        out("[4] live catalogue fingerprint before %s, after %s (%s)" % (
+            r["before"], r["after"], "unchanged" if r["before"] == r["after"] else "CHANGED"))
+        return 0 if r["rejected"] and r["before"] == r["after"] else 1
+    finally:
+        con.close()
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--reset", nargs="?", const="data/demo_live.db", metavar="PATH",
@@ -91,10 +165,15 @@ def main(argv=None):
     ap.add_argument("--control", action="store_true",
                     help="with --reset: also serve the app and the /control screen on 0.0.0.0:8010 over the demo copy, "
                          "with the autopilot repairing new dead ends live")
-    ap.add_argument("--db", default="data/app.db")
+    ap.add_argument("--break-case", action="store_true",
+                    help="stage a correction that contradicts a just-activated case and show staging refuse it")
+    ap.add_argument("--db", default=None)
     ap.add_argument("--query", default="pastel pink frames")
     ap.add_argument("--make-demo-copy", metavar="PATH", help="write a marked demo copy of --db and stop")
     a = ap.parse_args(argv)
+    if a.break_case:
+        return break_case_demo(a.db, a.query)
+    a.db = a.db or "data/app.db"
     if a.reset:
         dst, de = reset(dst=a.reset)
         if a.control and len(de) == 1:

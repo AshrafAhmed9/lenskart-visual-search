@@ -141,10 +141,21 @@ def pick_candidates(con, ix, must, avoid, query):
     for i in range(len(ix)):
         states = [(c, _match(ix, i, c)) for c in must] + [(c, None if m is None else not m)
                                                           for c in avoid for m in [_match(ix, i, c)]]
-        if any(m is False for _, m in states):
+        # Recheck a photo near miss when its evidence was below the normal
+        # confidence floor or disagrees with the effective catalogue trait.
+        # The existing tag remains authoritative until the ordinary guard and
+        # staging path accepts a correction.
+        traits = ix.traits[i]
+        near_miss = any(
+            c["field"] in FIXABLE and _has_photo_tag(con, ix.ids[i], FIXABLE[c["field"]]) and
+            ((traits.get(FIXABLE[c["field"]]) or {}).get("photo_alt") is not None or
+             (traits.get(FIXABLE[c["field"]]) or {}).get("confidence", 1.0) < graph.PHOTO_MIN_CONF)
+            for c, matched in states if matched is False
+        )
+        if any(m is False for _, m in states) and not near_miss:
             continue
         unknown = [c for c, m in states if m is None]
-        if not unknown:
+        if not unknown and not near_miss:
             continue
         if any(c["field"] not in FIXABLE for c in unknown):
             unfixable += 1
@@ -153,7 +164,7 @@ def pick_candidates(con, ix, must, avoid, query):
         traits = {FIXABLE[c["field"]] for c in unknown}
         if all(_examined(con, pid, t) for t in traits):
             examined.append(i)
-        elif not any(_has_photo_tag(con, pid, t) for t in traits):
+        elif near_miss or not any(_has_photo_tag(con, pid, t) for t in traits):
             fresh.append(i)
     key = lambda i: (-len(qtok & ix.doc[i]), -float(ix.pop[i]), ix.ids[i])  # noqa: E731
     return sorted(fresh, key=key), sorted(examined, key=key), unfixable
@@ -554,8 +565,10 @@ def run_once(db, live=False, llm=None, guard=None, budget=None, max_retries=MAX_
             con.commit()
             run_id = "dead-end-%d-%s" % (de_id, trace.new_run_id())
             try:
-                res = repair(con, de_id, guard or make_guard(db, run_id, live), llm or make_llm(db, run_id, live),
-                             run_id=run_id)
+                worker_llm = llm or make_llm(db, run_id, live)
+                if hasattr(worker_llm, "repair_budget"):
+                    worker_llm.repair_budget = budget
+                res = repair(con, de_id, guard or make_guard(db, run_id, live), worker_llm, run_id=run_id)
             except config.SimulatedRefused as e:
                 _event(con, "refused", {"id": de_id, "why": str(e)})
                 stopped = "refused"

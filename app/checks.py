@@ -46,6 +46,11 @@ def init(con):
 
 def _split(conds):
     c = conds or {}
+    if isinstance(c, str):
+        try:
+            c = json.loads(c)
+        except ValueError:
+            c = {}
     return list(c.get("must") or []), list(c.get("prefer") or []), list(c.get("avoid") or [])
 
 
@@ -82,6 +87,19 @@ def explain_case(eng, case):
     want = "%s in the top 10 of a real match (no_match false)" % case["product_id"] if case["expect"] == "present" else \
         "%s not in the top 10" % case["product_id"]
     got = "top 10 %s%s" % (top, ", no_match" if r["no_match"] else "")
+    if case["product_id"] in top and (case["expect"] == "absent" or r["no_match"]):
+        must, _, _ = _split(case.get("conditions"))
+        failures = []
+        for cond in must:
+            field = cond.get("field")
+            if field:
+                pos = eng.index.pos.get(case["product_id"])
+                traits = eng.index.traits[pos] if pos is not None else {}
+                current = (traits.get(field) or {}).get("value", "unknown")
+                expected_value = cond.get("values", cond.get("value"))
+                failures.append("%s=%s (now %s)" % (field, expected_value, current))
+        got = "top 10 %s; %s still appears, but no longer matches %s" % (
+            top, case["product_id"], ", ".join(failures) or "the stored condition")
     return ok, {"case_id": case.get("id"), "frame_id": case["product_id"], "expected": want, "got": got,
                 "request": req}
 

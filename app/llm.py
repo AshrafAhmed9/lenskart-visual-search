@@ -149,6 +149,7 @@ class LLM:
         self._post = post or self._http_post
         self.timeout, self.max_attempts, self.backoff, self.cap = timeout, max_attempts, backoff, cap
         self.scope = scope
+        self.repair_budget = REPAIR_DAILY_BUDGET_USD
         self._sleep = sleep
         self._lock = threading.Lock()
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
@@ -206,6 +207,13 @@ class LLM:
         provider is summarised in one traces row."""
         if model not in PRICES:
             raise ValueError(f"no price for model {model}")
+        if self.run_id.startswith("dead-end-"):
+            # Reserve for one worst-case photo call before sending it. Tagger and
+            # guard calls share the run id, so this bounds each call against the
+            # same local-day repair budget instead of checking only between jobs.
+            repair_cap = self.repair_budget
+            if repair_spent_today(self._con) + 0.05 > repair_cap:
+                raise SpendCapError("daily repair budget reserve reached")
         if self.spend() >= self.cap:
             raise SpendCapError(f"spend cap ${self.cap:.2f} reached")
         payload = self._payload(model, system, user_text, images, schema, schema_name, max_output_tokens)

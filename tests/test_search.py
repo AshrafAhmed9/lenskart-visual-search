@@ -259,6 +259,7 @@ def test_api_roundtrip(tmp_path, monkeypatch):
     assert c.post("/api/feedback", json={"run_id": "x", "product_id": "nope", "kind": "like"}).status_code == 404
     assert c.get(f"/api/trace/{r['run_id']}").json()["steps"]
     assert c.get("/api/customers/SYN-C1").json()["customer_id"] == "SYN-C1"
+    assert set(c.get("/api/customers/SYN-C1").json()) == {"customer_id", "face_shape"}  # signed out: no rx, memory, purchases
     assert c.post("/api/search", json={"text": "x", "size": "huge"}).status_code == 422
     assert c.post("/api/search", json={"text": "x", "shopper_id": "a b;"}).status_code == 422
 

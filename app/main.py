@@ -3,7 +3,7 @@ import os
 import threading
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Request, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
 
@@ -228,11 +228,18 @@ def api_trace(run_id: str):
 
 
 @app.get("/api/customers/{cid}")
-def api_customer(cid: str):
+def api_customer(cid: str, request: Request):
     c = engine().customer(cid)
     if not c:
         raise HTTPException(404, "no such customer")
-    return c
+    try:
+        from app.ops import _role
+        signed_in = _role(request) == "catalogue"
+    except Exception:  # noqa: BLE001  ops page not mounted: treat as signed out
+        signed_in = False
+    if signed_in:
+        return c
+    return {"customer_id": c["customer_id"], "face_shape": c["face_shape"]}  # no prescription, purchases or memory
 
 
 @app.get("/photo/{product_id}/{view}")

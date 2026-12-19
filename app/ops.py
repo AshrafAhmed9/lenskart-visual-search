@@ -146,6 +146,8 @@ def page():
 def state(request: Request):
     con = _con()
     try:
+        if _role(request) != "catalogue":
+            return _public_state(con, request)
         queue = []
         for f in _rows(con, "SELECT * FROM fixes WHERE status='queued' ORDER BY id DESC LIMIT 50"):
             f = _fix_view(f)
@@ -240,6 +242,29 @@ def photo(pid: str, view: str):
 
 
 # ---------------------------------------------------------------- dead ends
+def _public_state(con, request):
+    """Signed out: counts, plus dead-end queries and catalogue flags without notes, evidence or prescriptions."""
+    def n(sql):
+        try:
+            return con.execute(sql).fetchone()[0]
+        except sqlite3.Error:
+            return 0
+    ends = [{"id": d["id"], "query": d["query"], "status": d["status"], "occurrences": d["occurrences"],
+             "reason": d.get("reason"), "simulated": d.get("simulated"), "before": None, "after": None,
+             "report": None, "note": None, "frames": [], "after_frames": []} for d in _dead_ends(con)]
+    flags = [{"product_id": f["product_id"], "name": None, "item_type": f["item_type"], "confidence": f["confidence"],
+              "unhidden": f["unhidden"]} for f in _catalogue_flags(con)]
+    return {"role": _role(request), "reviewer_configured": bool(_pin()), "demo": config.is_demo(con),
+            "live_models": os.environ.get("DEAD_END_LIVE") == "1", "redacted": True, "queue": [], "open_cases": [],
+            "published": [], "actions": [], "cases": [], "budget": _budget(), "dead_ends": ends,
+            "catalogue_flags": flags, "tiers": policy.TIER_TABLE,
+            "counts": {"queued_fixes": n("SELECT COUNT(*) FROM fixes WHERE status='queued'"),
+                       "published_fixes": n("SELECT COUNT(*) FROM fixes WHERE status='published'"),
+                       "actions": n("SELECT COUNT(*) FROM actions"),
+                       "open_search_cases": n("SELECT COUNT(*) FROM search_cases WHERE status='open'")},
+            "limits": {"writes_per_run": policy.MAX_WRITES_PER_RUN, "fields": list(policy.FIXABLE_FIELDS)}}
+
+
 def _budget():
     from app.llm import BEDROCK_CAP_USD, budget, provider
     try:
@@ -359,7 +384,9 @@ def run_dead_end(body: dict, request: Request):
 
 
 @router.get("/ops/api/job/{jid}")
-def job(jid: str):
+def job(jid: str, request: Request):
+    if _role(request) != "catalogue":
+        return JSONResponse({"error": "reviewer login required"}, status_code=403)
     j = _jobs.get(jid)
     if not j:
         return JSONResponse({"error": "no such job"}, status_code=404)

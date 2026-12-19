@@ -40,7 +40,10 @@ def post(c, path, body=None, **kw):
 
 
 def queued(c):
-    return c.get("/ops/api/state").json()["queue"][0]
+    """Read the queue as a signed-in reviewer on a separate client, so the caller's own cookies stay untouched."""
+    r = TestClient(c.app)
+    r.cookies.set(ops.COOKIE, ops.make_session(ttl=60))
+    return r.get("/ops/api/state").json()["queue"][0]
 
 
 def approve_body(c):
@@ -185,3 +188,15 @@ def test_ops_reads_the_shared_database_setting(client, monkeypatch, tmp_path):
     db = build_db(tmp_path / "x")
     monkeypatch.setenv("APP_DB", db)
     assert ops._db() == db
+
+
+def test_signed_out_state_and_job_status_are_redacted(client):
+    s = client.get("/ops/api/state").json()
+    assert s["redacted"] is True and s["queue"] == [] and s["actions"] == [] and s["published"] == []
+    assert s["counts"]["queued_fixes"] == 1  # counts only
+    for d in s["dead_ends"]:
+        assert d["note"] is None and d["report"] is None and "conditions" not in d
+    assert client.get("/ops/api/job/whatever").status_code == 403
+    r = TestClient(client.app)
+    r.cookies.set(ops.COOKIE, ops.make_session(ttl=60))
+    assert r.get("/ops/api/state").json()["queue"]  # signed in sees the queue

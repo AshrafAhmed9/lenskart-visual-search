@@ -300,3 +300,5 @@ try:  # the control room screen (live repair view); optional like the ops page
     app.include_router(_control_router)
 except Exception as _e:  # noqa: BLE001
     print("control router not mounted:", type(_e).__name__)
+from app.alternatives import router as _alternatives_router
+app.include_router(_alternatives_router)

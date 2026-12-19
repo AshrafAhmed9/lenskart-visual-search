@@ -15,7 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
-from app import actions, checks, fakes, graph, rank, tagging, trace, verify
+from app import actions, checks, config, fakes, graph, rank, tagging, trace, verify
 from app.llm import LLM, load_key
 
 
@@ -141,7 +141,9 @@ def _cand_store_path(con):
 
 
 def tag_candidates(con, ix, idxs, llm, store=None):
-    """Tag frames through app/tagging.py into a side store, then hold the rows as tag_candidates."""
+    """Tag frames through app/tagging.py into a side store, then hold the rows as tag_candidates.
+    Rows made by a fake model carry simulated=1, and a fake model is refused on a database that is not a demo copy."""
+    sim = int(config.require_real_or_demo(con, llm))
     store = store or tagging.Store(_cand_store_path(con))
     prods = [{"product_id": ix.ids[i], "front_path": ix.rows[i].get("front_path"),
               "side_path": ix.rows[i].get("side_path"), "shape": ix.rows[i].get("shape"),
@@ -151,7 +153,9 @@ def tag_candidates(con, ix, idxs, llm, store=None):
     for pid in pids:
         for row in store.con.execute("SELECT product_id,trait,value,confidence,source,evidence,model,image_hash,"
                                      "needs_review,created_at FROM tags WHERE product_id=?", (pid,)):
-            con.execute("INSERT OR REPLACE INTO tag_candidates VALUES (?,?,?,?,?,?,?,?,?,?)", row)
+            con.execute("INSERT OR REPLACE INTO tag_candidates (product_id,trait,value,confidence,source,evidence,"
+                        "model,image_hash,needs_review,created_at,simulated) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                        (*row, sim))
     con.commit()
     return results
 
@@ -211,6 +215,7 @@ def repair(con, de_id, guard, llm, run_id=None, emit=None, max_frames=MAX_FRAMES
     actions.init(con)
     init(con)
     emit = emit or (lambda step, info: None)
+    simulated = config.require_real_or_demo(con, llm, guard)  # before any read-for-write or model call
     de = _de(con, de_id)
     if de is None:
         raise KeyError(de_id)
@@ -226,7 +231,7 @@ def repair(con, de_id, guard, llm, run_id=None, emit=None, max_frames=MAX_FRAMES
     emit("search_before", {"query": de["query"], "frames_meeting_every_condition": before["count"]})
     if before_ids:
         return _finish(con, de, run_id, "fixed", "already satisfied by the current catalogue", before, before,
-                       [], [], 0, t0, emit)
+                       [], [], 0, t0, emit, False)
     fresh, examined, unfixable = pick_candidates(con, ix, must, avoid, de["query"])
     batch = fresh[:max_frames]
     emit("candidates", {"fresh": len(fresh), "examined_before": len(examined), "this_pass": len(batch),
@@ -245,7 +250,8 @@ def repair(con, de_id, guard, llm, run_id=None, emit=None, max_frames=MAX_FRAMES
     for i in batch + examined:
         pid = ix.ids[i]
         for pay in proposals(con, pid, fields, want_blend):
-            r = actions.propose_fix(con, "agent", pay, run_id, guard, source="dead_end:%d" % de_id)
+            r = actions.propose_fix(con, "agent", pay, run_id, guard, source="dead_end:%d" % de_id,
+                                     simulated=simulated)
             outcomes.append({"product_id": pid, "field": pay["field"], "value": pay["new_value"],
                              "outcome": r["outcome"], "tier": r["tier"], "fix_id": r.get("fix_id"),
                              "reason": (r["reasons"] or [""])[-1]})
@@ -275,22 +281,23 @@ def repair(con, de_id, guard, llm, run_id=None, emit=None, max_frames=MAX_FRAMES
             len(batch) + len(examined))
     else:
         status, why = "unmet_demand", "no frame in the catalogue can meet every condition"
-    return _finish(con, de, run_id, status, why, before, after, outcomes, batch, unfixable, t0, emit)
+    return _finish(con, de, run_id, status, why, before, after, outcomes, batch, unfixable, t0, emit, simulated)
 
 
-def _finish(con, de, run_id, status, why, before, after, outcomes, batch, unfixable, t0, emit):
+def _finish(con, de, run_id, status, why, before, after, outcomes, batch, unfixable, t0, emit, simulated=False):
     report = {"run_id": run_id, "why": why, "outcomes": outcomes, "examined": len(batch),
               "published": [o for o in outcomes if o["outcome"] == "published"],
               "queued": [o for o in outcomes if o["outcome"] == "queued"],
               "blocked": [o for o in outcomes if o["outcome"] in ("blocked_by_staging", "denied")],
               "cost_usd": _cost(con, run_id), "seconds": round(time.monotonic() - t0, 2),
-              "cannot_repair_here": unfixable}
-    con.execute("UPDATE dead_ends SET status=?, before=?, after=?, report=?, updated=?, note=? WHERE id=?",
-                (status, json.dumps(before), json.dumps(after), json.dumps(report), time.time(), why, de["id"]))
+              "cannot_repair_here": unfixable, "simulated": bool(simulated)}
+    con.execute("UPDATE dead_ends SET status=?, before=?, after=?, report=?, updated=?, note=?, simulated=? WHERE id=?",
+                (status, json.dumps(before), json.dumps(after), json.dumps(report), time.time(), why,
+                 int(bool(simulated)), de["id"]))
     con.commit()
     if status == "fixed":
         _activate_cases(con, de, report["published"], after["ids"])
-    emit("verdict", {"status": status, "why": why, "cost_usd": report["cost_usd"], "seconds": report["seconds"]})
+    emit("verdict", {"status": status, "simulated": bool(simulated), "why": why, "cost_usd": report["cost_usd"], "seconds": report["seconds"]})
     return {"id": de["id"], "status": status, "why": why, "before": before, "after": after, "report": report}
 
 

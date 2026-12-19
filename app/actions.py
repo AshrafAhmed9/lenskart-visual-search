@@ -10,7 +10,7 @@ import json
 import sqlite3
 import time
 
-from app import checks, graph, policy, trace
+from app import checks, config, graph, policy, trace
 from app.guard import Guard
 
 DDL = """
@@ -52,6 +52,11 @@ def init(con):
     for c in ("weights", "edge_ids"):
         if c not in cols:
             con.execute("ALTER TABLE fixes ADD COLUMN %s TEXT" % c)
+    if "simulated" not in cols:
+        con.execute("ALTER TABLE fixes ADD COLUMN simulated INTEGER DEFAULT 0")
+    tc = {r[1] for r in con.execute("PRAGMA table_info(tag_candidates)")}
+    if "simulated" not in tc:
+        con.execute("ALTER TABLE tag_candidates ADD COLUMN simulated INTEGER DEFAULT 0")
     trace.init(con)
     graph.init(con)
     checks.init(con)
@@ -296,13 +301,18 @@ def _fix(con, fid):
 
 
 # ------------------------------------------------------------------- propose
-def propose_fix(con, role, payload, run_id, guard=None, source="manual", withheld=None):
-    """Full pipeline for one proposed correction. Returns a dict with decision, tier, outcome, reasons."""
+def propose_fix(con, role, payload, run_id, guard=None, source="manual", withheld=None, simulated=False):
+    """Full pipeline for one proposed correction. Returns a dict with decision, tier, outcome, reasons.
+    `simulated` marks a fix made with a fake model; it is refused outright on a database that is not a demo copy."""
     init(con)
     t0 = time.monotonic()
     guard = guard or Guard(db_path=db_file(con), run_id=run_id)
+    simulated = bool(simulated) or config.is_simulated(guard)
     p = payload if isinstance(payload, dict) else {}
     ap = {**p, "note_withheld": withheld} if withheld and isinstance(payload, dict) else payload
+    if simulated and not config.is_demo(con):
+        d = {"decision": "deny", "tier": 3, "reasons": [config.REFUSAL]}
+        return audit(con, run_id, role, "propose_fix", ap, d, "denied", t0=t0)
     ctx = {"writes": writes_in_run(con, run_id)}
     d = policy.decide(role, "propose_fix", p, ctx)
     if d["decision"] == "deny":
@@ -376,6 +386,8 @@ def propose_fix(con, role, payload, run_id, guard=None, source="manual", withhel
                        _j(stored_ev), _j(guard_res), (p.get("note") or "")[:500], role, _j(reasons), source,
                        wkey))
     fid = cur.lastrowid
+    if simulated:
+        con.execute("UPDATE fixes SET simulated=1 WHERE id=?", (fid,))
     con.commit()
     if tier == 3:
         return audit(con, run_id, role, "propose_fix", ap,

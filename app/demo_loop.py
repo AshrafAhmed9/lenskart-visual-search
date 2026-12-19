@@ -12,7 +12,7 @@ import sqlite3
 import tempfile
 from pathlib import Path
 
-from app import fakes, repair
+from app import config, fakes, repair
 from app.search import Engine
 
 
@@ -22,14 +22,31 @@ def show(label, r):
         print("    %s  %s  claims=%s  warnings=%s" % (c["product_id"], c["name"], c["why"][:1], c["warnings"]))
 
 
+def make_demo_copy(src, dst):
+    """Copy a database and mark the copy as a demo. Only databases marked this way accept simulated results."""
+    s = sqlite3.connect("file:%s?mode=ro" % src, uri=True)
+    d = sqlite3.connect(dst)
+    try:
+        s.backup(d)
+        config.mark_demo(d, "demo copy of %s" % Path(src).name)
+    finally:
+        s.close()
+        d.close()
+    return dst
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--db", default="data/app.db")
     ap.add_argument("--query", default="pastel pink frames")
+    ap.add_argument("--make-demo-copy", metavar="PATH", help="write a marked demo copy of --db and stop")
     a = ap.parse_args(argv)
+    if a.make_demo_copy:
+        print(make_demo_copy(a.db, a.make_demo_copy))
+        return 0
     tmp = Path(tempfile.mkdtemp(prefix="lens-demo-"))
     db = str(tmp / "copy.db")
-    shutil.copy(a.db, db)
+    make_demo_copy(a.db, db)
     print("=== %s ===" % fakes.FAKE_LABEL)
     print("database copy: %s (source untouched)" % db)
     eng = Engine(db)

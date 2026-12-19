@@ -34,6 +34,8 @@ GENERIC_QUERIES = [
 
 def init(con):
     con.executescript(DDL)
+    if "simulated" not in {r[1] for r in con.execute("PRAGMA table_info(dead_ends)")}:
+        con.execute("ALTER TABLE dead_ends ADD COLUMN simulated INTEGER DEFAULT 0")
 
 
 def _split(conds):

@@ -43,6 +43,7 @@ def view_from_pixels(m, conf=0.85):
 class PixelVision:
     """Same call_json as app.llm.LLM. Reads the image it is given and reports what pixels say."""
     label = FAKE_LABEL
+    simulated = True
 
     def __init__(self):
         self.calls = 0
@@ -61,6 +62,7 @@ class PixelVision:
 class FakeGuard:
     """Rule-based stand-in: blocks text that reads like an instruction, allows the rest."""
     label = FAKE_LABEL
+    simulated = True
 
     def __init__(self, available=True):
         self.available, self.calls = available, []

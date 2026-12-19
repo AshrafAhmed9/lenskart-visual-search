@@ -20,10 +20,10 @@ from pathlib import Path
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse
 
-from app import actions, deadends, policy, trace
+from app import actions, config, deadends, policy, trace
 
 router = APIRouter()
-DB_PATH = os.environ.get("LENSKART_DB", "data/app.db")
+DB_PATH = None  # tests can set it; otherwise config.db_path() (APP_DB) is read on every request
 HTML = Path(__file__).parent / "static" / "ops.html"
 COOKIE = "ops_session"
 SESSION_TTL = float(os.environ.get("OPS_SESSION_SECONDS", 8 * 3600))
@@ -109,8 +109,12 @@ def logout():
     return resp
 
 
+def _db():
+    return DB_PATH or config.db_path()
+
+
 def _con():
-    con = sqlite3.connect(DB_PATH)
+    con = sqlite3.connect(_db())
     actions.init(con)
     return con
 
@@ -159,7 +163,8 @@ def state(request: Request):
         open_cases = _rows(con, "SELECT * FROM search_cases WHERE status='open' ORDER BY id DESC LIMIT 40")
         for c in open_cases:
             c["conditions"] = json.loads(c["conditions"] or "{}")
-        return {"role": _role(request), "reviewer_configured": bool(_pin()), "queue": queue, "open_cases": open_cases, "dead_ends": _dead_ends(con), "published": published,
+        return {"role": _role(request), "reviewer_configured": bool(_pin()), "demo": config.is_demo(con),
+                "live_models": os.environ.get("DEAD_END_LIVE") == "1", "queue": queue, "open_cases": open_cases, "dead_ends": _dead_ends(con), "published": published,
                 "actions": acts, "cases": cases, "tiers": policy.TIER_TABLE,
                 "limits": {"writes_per_run": policy.MAX_WRITES_PER_RUN, "fields": list(policy.FIXABLE_FIELDS)}}
     finally:
@@ -261,16 +266,19 @@ def _run_job(jid, de_id):
     def emit(step, info):
         job["steps"].append({"step": step, "info": info, "t": round(time.time() - job["t0"], 2)})
 
-    con = sqlite3.connect(DB_PATH)
+    con = sqlite3.connect(_db())
     try:
         actions.init(con)
         live = os.environ.get("DEAD_END_LIVE") == "1"
-        llm = deadends.make_llm(DB_PATH, jid, live)
-        guard = deadends.make_guard(DB_PATH, jid, live)
+        llm = deadends.make_llm(_db(), jid, live)
+        guard = deadends.make_guard(_db(), jid, live)
         job["model"] = getattr(llm, "label", "real client")
+        job["simulated"] = config.is_simulated(llm, guard)
         res = deadends.repair(con, de_id, guard, llm, run_id=jid, emit=emit)
         job["result"] = {"status": res["status"], "why": res.get("why")}
         job["state"] = "done"
+    except config.SimulatedRefused as e:
+        job["state"], job["error"] = "refused", str(e)
     except Exception as e:  # noqa: BLE001  shown to the reviewer instead of killing the thread silently
         job["state"], job["error"] = "error", type(e).__name__
     finally:
@@ -284,6 +292,14 @@ def run_dead_end(body: dict, request: Request):
     de_id = body.get("id")
     if not isinstance(de_id, int):
         return JSONResponse({"error": "bad id"}, status_code=422)
+    if os.environ.get("DEAD_END_LIVE") != "1":  # fake clients: only on a marked demo copy, checked again in repair()
+        c = sqlite3.connect(_db())
+        try:
+            demo = config.is_demo(c)
+        finally:
+            c.close()
+        if not demo:
+            return JSONResponse({"error": config.REFUSAL}, status_code=409)
     with _job_lock:
         if any(j["state"] == "running" for j in _jobs.values()):
             return JSONResponse({"error": "a repair is already running"}, status_code=409)

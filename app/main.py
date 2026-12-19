@@ -11,7 +11,9 @@ from app import catalog
 from app.sampling import pick_sample
 
 ROOT = Path(__file__).resolve().parent.parent
-DB = os.environ.get("APP_DB", str(ROOT / "data/app.db"))
+from app import config  # noqa: E402
+
+DB = config.db_path()
 LABELS = Path(os.environ.get("LABELS_PATH", str(ROOT / "data/labels.jsonl")))
 DEFAULT_CSV = ROOT / "data/raw/odin_synthetic_customers_real_catalog.csv"
 

@@ -11,7 +11,7 @@ import json
 import sqlite3
 import time
 
-from app import actions, checks, deadends, fakes, graph, policy, trace
+from app import actions, checks, config, deadends, fakes, graph, policy, trace
 from app.actions import GROUPS
 
 DDL = """
@@ -148,7 +148,11 @@ def main(argv=None):
     ap.add_argument("--every", type=float, default=30.0)
     a = ap.parse_args(argv)
     if a.dead_ends:
-        res = run_dead_ends(a.db, a.live, a.id)
+        try:
+            res = run_dead_ends(a.db, a.live, a.id)
+        except config.SimulatedRefused as e:
+            print("Refused: %s" % e)
+            return 2
         print(json.dumps([{"id": r["id"], "status": r["status"]} for r in res]))
         return 0
     if not (a.once or a.watch):

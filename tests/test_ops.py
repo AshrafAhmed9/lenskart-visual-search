@@ -157,3 +157,31 @@ def test_dead_end_repair_button_runs_with_fake_client_and_streams_steps(client, 
     d = client.get("/ops/api/state").json()["dead_ends"][0]
     assert d["status"] in ("fixed", "unmet_demand", "still_open") and d["before"]["count"] == 0
     json.dumps(d)
+
+
+def test_repair_button_refused_on_a_real_database_and_state_reports_demo(client, tmp_path, monkeypatch):
+    from tests.test_deadends import PINK_Q, pink_frames
+    from app.search import Engine
+    db = pink_frames(tmp_path)
+    Engine(db).search(PINK_Q)
+    c = sqlite3.connect(db)
+    c.execute("DROP TABLE demo_marker")
+    c.commit()
+    c.close()
+    monkeypatch.setattr(ops, "DB_PATH", db)
+    monkeypatch.delenv("DEAD_END_LIVE", raising=False)
+    post(client, "/ops/api/login", {"pin": PIN})
+    assert client.get("/ops/api/state").json()["demo"] is False
+    r = post(client, "/ops/api/dead-end/run", {"id": 1})
+    assert r.status_code == 409 and "model key is needed" in r.json()["error"]
+    c = sqlite3.connect(db)
+    assert c.execute("SELECT COUNT(*) FROM fixes").fetchone()[0] == 0
+    c.close()
+
+
+def test_ops_reads_the_shared_database_setting(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(ops, "DB_PATH", None)
+    (tmp_path / "x").mkdir()
+    db = build_db(tmp_path / "x")
+    monkeypatch.setenv("APP_DB", db)
+    assert ops._db() == db

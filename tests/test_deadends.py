@@ -4,7 +4,7 @@ import sqlite3
 import pytest
 from PIL import Image
 
-from app import actions, catalog, deadends, graph, rank, repair
+from app import actions, catalog, config, deadends, graph, rank, repair
 from app.fakes import FakeGuard
 from app.search import Engine
 from tests.test_tagging import view
@@ -36,6 +36,7 @@ def make_db(tmp_path, frames):
         c.execute("INSERT INTO products (product_id,name,color,colors,shape,rim,front_path,side_path,size_group,size) "
                   "VALUES (?,?,?,?,?,?,?,?,?,?)",
                   (pid, name, colour, json.dumps([colour]), shape, "full rim", paths[0], paths[1], "medium", "medium"))
+    config.mark_demo(c)  # these tests use fake clients, which only a marked demo copy accepts
     c.commit()
     c.close()
     return db
@@ -216,3 +217,82 @@ def test_cli_dead_ends_runs_with_fake_client(tmp_path, capsys):
     assert repair.main(["--db", db, "--dead-ends"]) == 0
     out = capsys.readouterr().out
     assert "FAKE MODEL" in out and "verdict" in out
+
+
+# ---- fake models never touch a database that is not a demo copy ----
+def unmarked(tmp_path):
+    db = pink_frames(tmp_path)
+    c = sqlite3.connect(db)
+    c.execute("DROP TABLE demo_marker")
+    c.commit()
+    c.close()
+    return db
+
+
+def snapshot(db):
+    have = {r[0] for r in rows(db, "SELECT name FROM sqlite_master WHERE type='table'")}
+    return [rows(db, "SELECT COUNT(*) FROM %s" % t)[0][0] if t in have else None
+            for t in ("fixes", "tag_candidates", "regression_cases", "edges")]
+
+
+def test_fake_models_are_refused_on_a_real_database(tmp_path):
+    db = unmarked(tmp_path)
+    Engine(db).search(PINK_Q)
+    before = snapshot(db)
+    with pytest.raises(config.SimulatedRefused) as e:
+        run(db, Vision({}))
+    assert "model key is needed" in str(e.value)
+    assert snapshot(db) == before and rows(db, "SELECT status FROM dead_ends") == [("open",)]
+
+
+def test_fake_guard_cannot_publish_on_a_real_database(tmp_path):
+    db = unmarked(tmp_path)
+    con = sqlite3.connect(db)
+    r = actions.propose_fix(con, "agent", {"product_id": "P1", "field": "colour", "new_value": "red"}, "r",
+                            FakeGuard())
+    assert r["outcome"] == "denied" and "model key is needed" in r["reasons"][0]
+    assert con.execute("SELECT COUNT(*) FROM fixes").fetchone()[0] == 0
+    con.close()
+
+
+def test_cli_refuses_without_a_demo_marker(tmp_path, capsys):
+    db = unmarked(tmp_path)
+    Engine(db).search(PINK_Q)
+    assert repair.main(["--db", db, "--dead-ends"]) == 2
+    assert "model key is needed" in capsys.readouterr().out
+    assert rows(db, "SELECT COUNT(*) FROM fixes")[0][0] == 0
+
+
+def test_everything_made_by_a_fake_model_is_flagged_simulated(tmp_path):
+    db = pink_frames(tmp_path)
+    Engine(db).search(PINK_Q)
+    run(db, PixelVisionStub())
+    assert rows(db, "SELECT simulated FROM dead_ends") == [(1,)]
+    fixes = rows(db, "SELECT simulated FROM fixes")
+    assert fixes and all(f == (1,) for f in fixes)
+    cands = rows(db, "SELECT simulated FROM tag_candidates")
+    assert cands and all(c == (1,) for c in cands)
+
+
+def PixelVisionStub():
+    from app.fakes import PixelVision
+    return PixelVision()
+
+
+def test_demo_copy_is_marked_and_source_untouched(tmp_path):
+    from app.demo_loop import make_demo_copy
+    src = unmarked(tmp_path)
+    dst = make_demo_copy(src, str(tmp_path / "copy.db"))
+    a, b = sqlite3.connect(src), sqlite3.connect(dst)
+    assert not config.is_demo(a) and config.is_demo(b)
+    a.close()
+    b.close()
+
+
+def test_one_database_setting(monkeypatch):
+    monkeypatch.delenv("LENSKART_DB", raising=False)
+    monkeypatch.setenv("APP_DB", "/x/a.db")
+    assert config.db_path() == "/x/a.db"
+    monkeypatch.delenv("APP_DB")
+    monkeypatch.setenv("LENSKART_DB", "/x/b.db")
+    assert config.db_path() == "/x/b.db"

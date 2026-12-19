@@ -75,6 +75,14 @@ def summarize_step(name, inputs, output, verdict):
         return {"kept": output.get("kept"), "dropped": len(d) if isinstance(d, list) else 0}
     if name == "clarify":
         return {"clarify": True}
+    if name == "verify_evidence":
+        c = inputs.get("condition") if isinstance(inputs.get("condition"), dict) else {}
+        ev = [{"source": str(e.get("source", ""))[:20], "says": str(e.get("says", ""))[:30],
+               "matches": bool(e.get("matches")), "conf": e.get("confidence")}
+              for e in (output.get("evidence") or []) if isinstance(e, dict)][:4]
+        return {"frame": str(inputs.get("frame", ""))[:60], "field": str(c.get("field", "")),
+                "values": [str(v) for v in (c.get("values") or [])][:3], "verdict": output.get("verdict"),
+                "evidence": ev}
     if name == "request_total":
         return {}
     return None

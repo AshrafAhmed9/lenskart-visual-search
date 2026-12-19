@@ -16,7 +16,9 @@ from pathlib import Path
 
 from app import catalog
 from app.sampling import pick_sample
+from app.tagging import ENUMS
 
+VALID_COLOURS = set(ENUMS["colour"]) - {"multi"}
 NOT_FRAME_CONF = 0.8
 BLEND_TAU = 0.2
 SOURCES = "source LIKE 'vision%'"
@@ -65,7 +67,10 @@ def judge(trait, tag, lab):
         # Rule written after reading dev disagreements only: the label 'multi' means several colours on the
         # frame, which the tagger reports as a main colour plus a secondary one. Applied to dev and test alike.
         if lab["colour"] == "multi":
-            return tag["colour"]["value"] == "multi" or tag["secondary_colour"]["value"] != "none"
+            sec = (tag.get("secondary_colour") or {}).get("value")
+            main = tag["colour"]["value"]
+            # a second colour only counts if it is a real colour that differs from the main one
+            return main == "multi" or (sec in VALID_COLOURS and sec != main)
         return tag["colour"]["value"] == lab["colour"]
     if trait == "pastel":
         if lab["pastel"] == "unsure":
@@ -115,6 +120,8 @@ def score(tags_db, labels_path, products_db=None):
             it = tag.get("item_type")
             if it and it["value"] not in ("frame", "sunglasses") and (it["confidence"] or 0) >= NOT_FRAME_CONF:
                 res["left_out"]["excluded: not a frame"].append(pid)
+                res["left_out"].setdefault("model_decision", {})[pid] = {"item_type": it["value"],
+                                                                        "confidence": round(it["confidence"], 2)}
                 continue
             usable.append((pid, tag, labels[pid]))
         res["scored_items"] = len(usable)
@@ -146,7 +153,8 @@ def main(argv=None):
         lo = r["left_out"]
         print(f"\n== {split}: {r['sample']} in sample, {r['scored_items']} scored. Left out: "
               f"{lo['no_human_label']} no human label, {lo['no_photo_tags']} no photo tags, "
-              f"{len(lo['excluded: not a frame'])} excluded: not a frame {lo['excluded: not a frame']}")
+              f"{len(lo['excluded: not a frame'])} excluded: not a frame, as decided by the model "
+              f"(item_type at {NOT_FRAME_CONF}+) {lo.get('model_decision', {})}")
         for tr, v in r["traits"].items():
             ci = v["wilson95"]
             print(f"  {tr:13} {v['right']:>6}  95% CI {ci if ci else '-'}  unclear/n.a. {v['label_unclear_or_n_a']}"

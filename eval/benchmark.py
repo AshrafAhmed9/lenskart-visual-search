@@ -5,6 +5,7 @@
 Everything runs on a temporary copy of the database, so the real one is never written to.
 """
 import argparse
+import asyncio
 import json
 import random
 import shutil
@@ -189,17 +190,65 @@ def bench_all(db, rounds=5, cold_runs=5, photos=20, synth_total=10000, synth_sea
                                       f"{SYNTH_TAG}; {n} frames; {synth_searches} searches, tracing off; "
                                       f"index build {build_s:.1f}s")
         res["synthetic_load"]["frames"] = n
+        res["synthetic_trace_on"] = stats(*run_many([(lambda q=q: beng.search(q, trace_on=True)) for q in qs]),
+                                          f"{SYNTH_TAG}; {n} frames; {synth_searches} searches, tracing on")
+        res.update(concurrent_http(beng, queries))
         res["synthetic_load"]["index_build_s"] = round(build_s, 2)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return res
 
 
+def concurrent_http(eng, queries, levels=(1, 4, 16, 32), per_level=400, seed=3):
+    """Drive POST /api/search through the in-process ASGI app with N concurrent clients, tracing on.
+    No network, and one Python process, so this shows how the app queues requests, not how a fleet scales.
+    -> {level: stats + throughput_rps}"""
+    import httpx
+    from app import main
+
+    async def run(n):
+        rnd = random.Random(seed)
+        work = [rnd.choice(queries) for _ in range(per_level)]
+        ms, bad = [], 0
+        todo = iter(work)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://bench") as c:
+            async def client():
+                nonlocal bad
+                for q in todo:
+                    t = time.perf_counter()
+                    try:
+                        r = await c.post("/api/search", json={"text": q})
+                        ok = r.status_code == 200 and not (isinstance(r.json(), dict) and r.json().get("error"))
+                    except Exception:
+                        ok = False
+                    if ok:
+                        ms.append((time.perf_counter() - t) * 1000)
+                    else:
+                        bad += 1
+            t0 = time.perf_counter()
+            await asyncio.gather(*[client() for _ in range(n)])
+            wall = time.perf_counter() - t0
+        return ms, bad, wall
+
+    old, out = main._engine, {}
+    main._engine = eng
+    try:
+        for n in levels:
+            ms, bad, wall = asyncio.run(run(n))
+            st = stats(ms, bad, f"{n} concurrent clients, {per_level} requests, tracing on, in-process ASGI")
+            st["clients"] = n
+            st["throughput_rps"] = round((len(ms) + bad) / wall, 1)
+            out[f"concurrent_{n:02d}"] = st
+    finally:
+        main._engine = old
+    return out
+
+
 def table(res):
-    head = f"{'measure':<24}{'n':>6}{'fail':>6}{'p50 ms':>10}{'p95 ms':>10}{'p99 ms':>10}  note"
+    head = f"{'measure':<24}{'n':>6}{'fail':>6}{'p50 ms':>10}{'p95 ms':>10}{'p99 ms':>10}{'req/s':>9}  note"
     lines = [head, "-" * len(head)]
     for k, v in res.items():
-        lines.append(f"{k:<24}{v['n']:>6}{v['failures']:>6}{v['p50_ms']:>10}{v['p95_ms']:>10}{v['p99_ms']:>10}  {v['note']}")
+        lines.append(f"{k:<24}{v['n']:>6}{v['failures']:>6}{v['p50_ms']:>10}{v['p95_ms']:>10}{v['p99_ms']:>10}{v.get('throughput_rps', ''):>9}  {v['note']}")
     return "\n".join(lines)
 
 

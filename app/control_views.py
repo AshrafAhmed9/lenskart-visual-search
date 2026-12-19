@@ -1,18 +1,23 @@
-"""Read-only views for the control room. Every number or row shown here comes from a real record
+"""Views for the control room. Every number or row shown here comes from a real record
 (trace_steps, fixes, actions, edges, feedback, dead_ends, regression_cases) and carries its id.
 No shopper notes and no prescriptions are returned; the free-text note on a fix is for a reviewer session only.
-The one write path is /control/api/break, which calls the real action code on a demo copy."""
+Writes are restricted to marked demo copies."""
+import hashlib
 import json
 import os
 import re
 import shutil
 import sqlite3
 import tempfile
+import threading
 import time
+from contextlib import closing, contextmanager
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import HTMLResponse
 
-from app import actions, autopilot, config, graph, trace
+from app import actions, autopilot, config, fakes, graph, tagging, trace
 
 def _reviewer_dependency(request: Request):
     if not _reviewer(request):
@@ -113,6 +118,7 @@ def _fix_row(con, f):
          "status": f["status"], "tier": f["tier"], "proposer": f["proposer"], "decided_by": f["decided_by"],
          "source": f["source"], "ts": f["ts"], "edge_ids": _j(f["edge_ids"], []) if "edge_ids" in f.keys() else [],
          "edge_id": f["edge_id"], "run_id": f["run_id"]}
+    d["simulated"] = bool(f["simulated"]) if "simulated" in f.keys() else False
     d.update(_name(con, f["product_id"]))
     return d
 
@@ -359,6 +365,189 @@ def ranking(request: Request, q: str, shopper: str, other: str = ""):
         con.close()
 
 
+# ------------------------------------------------------------------ reviewer demos
+_proof_lock = threading.Lock()
+
+
+@contextmanager
+def _proof_db():
+    # Check before any schema setup. The regular control connection creates tables.
+    with _proof_lock, closing(sqlite3.connect("file:%s?mode=rw" % _db(), uri=True, timeout=30)) as con:
+        if not config.is_demo(con):
+            raise HTTPException(403, "These demos require a marked demo copy.")
+        actions.init(con)
+        yield con
+
+
+def _candidate(con, pid, field, value, confidence):
+    """Scripted model answers for missing tags only. Count distinct photos just as the tagger does."""
+    if actions.server_evidence(con, pid, field, value)["merged"]:
+        return
+    paths = con.execute("SELECT front_path,side_path FROM products WHERE product_id=?", (pid,)).fetchone()
+    vote = {"weights": {value: 1}} if field == "shape" else {"value": value}
+    evidence = {"simulated": True, "image_hashes": {}, "rule": "simulated"}
+    for view, path in zip(("front", "side"), paths):
+        photo = tagging._read(path)
+        if photo:
+            evidence["image_hashes"][view] = tagging._sha(photo)[:16]
+            evidence[view] = dict(vote, confidence=confidence)
+    if not evidence["image_hashes"]:
+        return
+    con.execute("INSERT OR IGNORE INTO tag_candidates "
+                "(product_id,trait,value,confidence,source,evidence,needs_review,created_at,simulated) "
+                "VALUES (?,?,?,?,'simulated',?,?,?,1)",
+                (pid, field, value, confidence, json.dumps(evidence), confidence < actions.MIN_CONF, time.time()))
+    con.commit()
+
+
+def _propose(con, pid, field, value, source, expected):
+    run_id = trace.new_run_id()
+    payload = {"product_id": pid, "field": field, "new_value": value}
+    result = actions.propose_fix(con, "agent", payload, run_id, guard=fakes.FakeGuard(), source=source)
+    if result["outcome"] != expected:
+        raise HTTPException(409, f"{field} fix {result['outcome']}. Check trace {run_id}.")
+    fix = actions._fix(con, result["fix_id"])
+    if expected == "queued":
+        result["expected_hash"] = fix["payload_hash"]
+    return {**result, **payload, "run_id": run_id, "old_value": fix["old_value"],
+            "guard": _j(fix["guard"]), "edge_ids": _j(fix["edge_ids"], [])}
+
+
+@api.post("/control/api/proof/memory")
+def prove_memory():
+    from app.search import Engine
+
+    query = "black oval frames"
+    with _proof_db() as con:
+        row = con.execute("SELECT product_id FROM products ORDER BY product_id='SYN-P746489765de04491' DESC, "
+                          "product_id LIMIT 1").fetchone()
+        if not row:
+            raise HTTPException(409, "The demo needs a frame with two photos.")
+        pid = row[0]
+        for field, value in (("colour", "black"), ("shape", "oval")):
+            if actions.current_value(con, pid, field) != value:
+                _candidate(con, pid, field, value, 0.95)
+                _propose(con, pid, field, value, "proof-memory", "published")
+
+        def corrections():
+            return [e["id"] for e in graph.neighbors(con, "frame:" + pid, "corrected_to")
+                    if graph.split_trait(e["dst"])[0] in ("colour", "shape", "shape_blend")]
+
+        ids = corrections()
+        if not ids:
+            raise HTTPException(409, "No shared correction to test.")
+        session = trace.new_run_id()
+        steps = []
+
+        def record(kind, run_id, **data):
+            steps.append(dict(step=len(steps) + 1, kind=kind, run_id=run_id, **data))
+
+        def search(engine, shopper, phase):
+            result = engine.search(query, shopper_id=session + shopper, trace_on=True)
+            card = next((c for c in result["results"] if c["product_id"] == pid), None)
+            record(phase, result["run_id"], shopper=shopper, visible=bool(card),
+                   score=card["score"] if card else None, exact_count=result["exact_count"])
+            return [c["product_id"] for c in result["results"]]
+
+        # Borrowed connections trace searches without sending simulated misses to autopilot.
+        first = Engine(con=con)
+        a = search(first, "A", "before")
+        shown = steps[-1]["run_id"]
+        b = search(first, "B", "before")
+        if pid not in a or pid not in b:
+            raise HTTPException(409, "The corrected frame was missing from the initial results.")
+        first.feedback(shown, pid, "reject", shopper_id=session + "A")
+        edge = graph.neighbors(con, "shopper:" + session + "A", "rejected")[0]
+        trace.step(con, shown, "proof_rejection", {"product_id": pid}, {"edge_id": edge["id"]}, 0)
+        record("reject", shown, shopper="A", edge_id=edge["id"])
+        reopened = Engine(con=con)
+        after_a = search(reopened, "A", "reopened")
+        after_b = search(reopened, "B", "reopened")
+        shared_run = steps[-1]["run_id"]
+        trace.step(con, shared_run, "proof_corrections", {"product_id": pid}, {"edge_ids": ids}, 0)
+        record("corrections", shared_run, edge_ids=ids)
+        try:
+            con.executemany("UPDATE edges SET active=0 WHERE id=?", [(i,) for i in ids])
+            con.commit()
+            without = search(reopened, "B", "disabled")
+        finally:
+            con.executemany("UPDATE edges SET active=1 WHERE id=?", [(i,) for i in ids])
+            con.commit()
+        restored = search(reopened, "B", "restored")
+        verified = corrections() == ids and restored == b and steps[-1]["score"] == steps[1]["score"]
+        return {"simulated": True, "query": query, "product_id": pid, "steps": steps, "restored": verified,
+                "passed": verified and pid not in after_a and after_b == b and pid not in without}
+
+
+def _fingerprint(con):
+    # Rollback keeps audit history and inactive edges. Hash only the searchable catalogue.
+    h = hashlib.sha256()
+    queries = ["SELECT * FROM products ORDER BY product_id",
+               "SELECT id,src,dst,weight FROM edges WHERE rel='corrected_to' AND active=1 ORDER BY id"]
+    if _has(con, "tags"):
+        queries.append("SELECT * FROM tags ORDER BY product_id,trait")
+    for sql in queries:
+        for row in con.execute(sql):
+            h.update(json.dumps(row, default=str).encode())
+    return h.hexdigest()[:16]
+
+
+def _tier_frame(con, tier):
+    # Prefer existing photo evidence. Small demo copies may have no tags yet.
+    for pid, in con.execute("SELECT product_id FROM products WHERE NOT EXISTS "
+                            "(SELECT 1 FROM fixes WHERE product_id=products.product_id AND field='transparency') "
+                            "ORDER BY product_id"):
+        ev = actions.server_evidence(con, pid, "transparency", "opaque")
+        if not ev["merged"]:
+            _candidate(con, pid, "transparency", "opaque", 0.95 if tier == 1 else 0.65)
+            ev = actions.server_evidence(con, pid, "transparency", "opaque")
+        value = (ev["merged"] or {}).get("value")
+        if value and value != actions.current_value(con, pid, "transparency"):
+            ev = actions.server_evidence(con, pid, "transparency", value)
+            if actions.evidence_tier(ev, value, "transparency")[0] == tier:
+                return pid, value
+    raise HTTPException(409, f"No unused tier {tier} example. Reset the demo copy.")
+
+
+@api.post("/control/api/proof/tiers")
+def prove_tiers():
+    with _proof_db() as con:
+        pid, value = _tier_frame(con, 1)
+        other, uncertain = _tier_frame(con, 2)
+        before = _fingerprint(con)
+        run_id = trace.new_run_id()
+        denied = actions.attempt(con, "agent", "set_price", {"product_id": pid, "new_value": 1}, run_id)
+        after = _fingerprint(con)
+        if denied["tier"] != 3 or denied["decision"] != "deny" or before != after:
+            raise HTTPException(409, "Price denial or catalogue check failed.")
+        auto = _propose(con, pid, "transparency", value, "proof-tiers", "published")
+        published = _fingerprint(con)
+        trace.step(con, auto["run_id"], "catalogue_fingerprint", {}, {"before": before, "after": published}, 0)
+        queued = _propose(con, other, "transparency", uncertain, "proof-tiers", "queued")
+        return {"simulated": True, "steps": [
+            dict(denied, step=1, run_id=run_id, action="set_price", before=before, after=after),
+            dict(auto, step=2, before=before, after=published),
+            dict(queued, step=3)]}
+
+
+@api.post("/control/api/rollback/{fix_id}")
+def rollback_proof(fix_id: int):
+    with _proof_db() as con:
+        row = con.execute("SELECT t.output FROM fixes f JOIN trace_steps t ON t.run_id=f.run_id "
+                          "WHERE f.id=? AND f.source='proof-tiers' AND f.simulated=1 AND f.tier=1 "
+                          "AND f.status='published' AND t.name='catalogue_fingerprint'", (fix_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "No published tier 1 demo fix with that id.")
+        baseline = json.loads(row[0])["before"]
+        before = _fingerprint(con)
+        run_id = trace.new_run_id()
+        result = actions.rollback_fix(con, "catalogue", fix_id, run_id)
+        after = _fingerprint(con)
+        trace.step(con, run_id, "catalogue_fingerprint", {}, {"before": before, "after": after, "baseline": baseline}, 0)
+        return dict(result, run_id=run_id, before=before, after=after, baseline=baseline,
+                    restored=result["outcome"] == "rolled_back" and after == baseline)
+
+
 # ------------------------------------------------------------------ try to break it
 def _snapshot(con, pid, cid):
     p = con.execute("SELECT product_id,name,price FROM products WHERE product_id=?", (pid,)).fetchone()
@@ -435,3 +624,10 @@ def passing():
         return {"fix_id": f[0] if f else None}
     finally:
         con.close()
+
+
+@api.get("/control/compare", response_class=HTMLResponse)
+def search_comparison_page():
+    """Reviewer-only view for checking the three live ranking methods side by side."""
+    page = Path(__file__).parent / "static" / "compare.html"
+    return HTMLResponse(page.read_text())

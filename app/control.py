@@ -69,7 +69,7 @@ def fix_event(row):
     verifier = next((r for r in reasons if "signal" in r or "evidence" in r or "confidence" in r), None)
     return {"id": row["id"], "product_id": row["product_id"], "field": row["field"], "old": row["old_value"],
             "new": row["new_value"], "status": row["status"], "tier": row["tier"], "run_id": row["run_id"],
-            "verifier": verifier, "reasons": reasons,
+            "simulated": bool(row.get("simulated")), "verifier": verifier, "reasons": reasons,
             "guard": {k: (str(g[k])[:200] if k == "reason" else g[k]) for k in ("ran", "allow", "risk", "reason", "available")
                       if k in g}}
 

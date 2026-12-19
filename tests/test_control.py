@@ -205,10 +205,13 @@ def test_endpoints(tmp_path, monkeypatch):
     app.include_router(control.router)
     cl = TestClient(app)
     assert cl.get("/control").status_code == 403
+    assert cl.get("/control/compare").status_code == 403
     assert cl.get("/control/api/fixes").status_code == 403
     assert cl.post("/control/api/break", json={"kind": "set_price"}).status_code == 403
     assert cl.post("/ops/api/login", json={"pin": "test-pin"}).status_code == 200
     assert cl.get("/control").status_code == 200
+    compare_page = cl.get("/control/compare")
+    assert compare_page.status_code == 200 and "Three ways to find the same frames" in compare_page.text
     assert cl.get("/control/metrics").json()["searches"] == 0
     assert cl.get("/control/api/fixes").status_code == 200
     r = cl.post("/control/api/break", json={"kind": "set_price"})

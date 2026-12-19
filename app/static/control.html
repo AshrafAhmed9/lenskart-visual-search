@@ -12,6 +12,7 @@ h1{font-size:34px;margin:0}
 #st.repairing{background:#6b4e00;color:#ffe08a}#st.watching{background:#12392a;color:#8be0b0}
 #st.budget,#st.model_unavailable,#st.refused,#st.error,#st.limit{background:#5a1a1a;color:#ffb3b3}
 #hint{color:#8fa0b8;margin-left:auto;font-size:18px}
+.compare-link{color:#d8e6ff;font-size:16px;border:1px solid #42608a;border-radius:9px;padding:8px 12px;text-decoration:none;background:#121a28}.compare-link:hover{background:#1c2a40}.compare-link:focus-visible{outline:3px solid #9ec5ff;outline-offset:2px}
 #shopper{grid-column:1;grid-row:2;display:flex;flex-direction:column;gap:14px;min-height:0}
 #feed{grid-column:2;grid-row:2;overflow-y:auto;display:flex;flex-direction:column;gap:14px;padding-right:6px}
 #side{grid-column:3;grid-row:2;display:grid;grid-template-rows:auto 1fr auto;gap:14px;min-height:0}
@@ -51,9 +52,24 @@ h1{font-size:34px;margin:0}
 button:focus-visible,select:focus-visible{outline:3px solid #ffcf5c;outline-offset:2px}
 @media(max-width:1100px){body{height:auto;min-height:100%;grid-template-columns:minmax(220px,.7fr) minmax(420px,1.3fr);grid-template-rows:auto minmax(500px,1fr) auto}header{grid-column:1/3}#shopper{grid-column:1;grid-row:2}#feed{grid-column:2;grid-row:2}#side{grid-column:1/3;grid-row:3;grid-template-columns:1fr 1fr;grid-template-rows:auto}}
 @media(max-width:700px){body{display:flex;flex-direction:column;padding:10px;overflow-x:hidden}.panel{min-width:0;width:100%}#shopper input,#shopper button,#shopper select{width:100%;margin:3px 0}.panel p,.panel code{overflow-wrap:anywhere}header{flex-wrap:wrap}#hint{margin-left:0}#shopper{order:1}#feed{order:2;min-height:340px}#side{order:3;display:flex;flex-direction:column}#qr{width:140px;height:140px}}
+#shopper{overflow-y:auto}
+#proof{width:min(820px,96vw);max-height:94vh;color:inherit;overflow-wrap:anywhere;padding:22px}
+#proof::backdrop{background:#030710d9}
+#proof button,#demos button{font:inherit;cursor:pointer;background:#254881;color:white;border:1px solid #6086c1;border-radius:7px;padding:6px 12px}
+#proof button:disabled{cursor:default;color:#b8c4d8;background:#1b2434;border-color:#34476a}
+#proof li{margin:12px 0}
+#proof a{color:#a8ceff;font-size:15px;white-space:normal}
+#proof small{display:block;color:#bdcce2;margin:5px 0}
+#closeProof{float:right}
+#proof ol{padding-left:26px}
 </style>
-<header><h1>Catalogue agent, live</h1><span id="st">connecting</span><span id="hint">Shopper request → investigation → outcome</span></header>
-<div id="shopper"><div class="panel"><h2>Shopper</h2><p>Scan to search the demo catalogue.</p><img id="qr" alt="QR code for shopper search"><div id="qrt"><b>Open on your phone</b><br><code id="url"></code></div></div><div class="panel"><h2>What to inspect</h2><p>Follow each search into its evidence, policy decision, staging result and outcome. Records are linked by their ids.</p></div><div class="panel"><h2>Why did ranking change?</h2><label for="rankQuery">Search</label><input id="rankQuery" name="rankQuery" value="round glasses" autocomplete="off"><label for="shopperId">Shopper id</label><input id="shopperId" name="shopperId" value="demo-shopper" autocomplete="off"><label for="otherId">Second shopper</label><input id="otherId" name="otherId" value="new-visitor" autocomplete="off"><button id="rankGo" type="button">Compare rankings</button><div id="rankOut" aria-live="polite"></div></div></div>
+<header><h1>Catalogue agent, live</h1><span id="st">connecting</span><span id="hint">Shopper request → investigation → outcome</span><a class="compare-link" href="/control/compare">Compare search methods</a></header>
+<div id="shopper">
+<section class="panel" id="demos"><h2>Demo copy</h2>
+<button type="button" id="memoryGo">Prove memory</button>
+<button type="button" id="tiersGo">Walk the safety tiers</button>
+<small>Simulated model. Changes stay on this copy.</small></section>
+<div class="panel"><h2>Shopper</h2><p>Scan to search the demo catalogue.</p><img id="qr" alt="QR code for shopper search"><div id="qrt"><b>Open on your phone</b><br><code id="url"></code></div></div><div class="panel"><h2>Why did ranking change?</h2><label for="rankQuery">Search</label><input id="rankQuery" name="rankQuery" value="round glasses" autocomplete="off"><label for="shopperId">Shopper id</label><input id="shopperId" name="shopperId" value="demo-shopper" autocomplete="off"><label for="otherId">Second shopper</label><input id="otherId" name="otherId" value="new-visitor" autocomplete="off"><button id="rankGo" type="button">Compare rankings</button><div id="rankOut" aria-live="polite"></div></div></div>
 <div id="feed"><h2>Investigation</h2><div class="empty" id="empty">Waiting for a search. Scan the code on the left and describe the glasses you want.</div></div>
 <div id="side">
   <div class="panel" id="outcome"><h2>Outcome</h2><div id="m"></div><div id="passing" aria-live="polite"><p>Latest tier-1 auto-publish: <span id="passRecord">checking…</span></p></div><section class="signals" aria-labelledby="signalsTitle"><h3 id="signalsTitle">Searches to investigate</h3><p class="note">Repeated reformulations and rejections are signals, not proof. They never change catalogue tags automatically.</p><div id="signals" aria-live="polite">Checking recent search patterns…</div></section></div>
@@ -62,6 +78,11 @@ button:focus-visible,select:focus-visible{outline:3px solid #ffcf5c;outline-offs
         <select id="act"><option value="set_price">Set a price</option><option value="sign_prescription">Sign a prescription</option><option value="injected">Inject an instruction in a note</option></select>
         <button id="go">Attempt</button><div id="tr" aria-live="polite"></div></div></div>
 </div>
+<dialog class="panel" id="proof" aria-labelledby="proofTitle">
+<button type="button" id="closeProof">Close</button><h2 id="proofTitle"></h2>
+<small>Simulated model · Demo catalogue</small>
+<div id="memoryOut" aria-live="polite"></div><div id="tiersOut" aria-live="polite"></div>
+</dialog>
 <dialog id="inspector" class="panel"><button type="button" id="closeInspector">Close</button><h2>Action inspector</h2><div id="inspectBody"></div></dialog>
 <script>
 const $=id=>document.getElementById(id);
@@ -73,6 +94,88 @@ const usd=v=>v?"$"+Number(v).toFixed(4):"$0";
 const meta=(m,c)=>[ms(m),usd(c)].filter(Boolean).join(" · ");
 const thumb=pid=>pid?`<img loading="lazy" src="/photo/${encodeURIComponent(String(pid).replace(/^frame:/,""))}/front" alt="" onerror="this.style.visibility='hidden'">`:"";
 const cond=(c,k)=>`<span class="chip ${k}">${k==="avoid"?"not ":""}${esc(c.field.replace("_"," "))}: ${esc(c.values.join(" / "))}</span>`;
+
+const proof=$("proof");
+let tierPending=false;
+$("closeProof").onclick=()=>proof.close();
+
+async function proofPost(path,body={}){
+  const response=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  const data=await response.json();
+  if(!response.ok)throw new Error(data.detail||data.error||"Sign in again at /ops.");
+  return data;
+}
+function proofTrace(s){
+  return `<a target="_blank" rel="noopener" href="/control/api/run/${encodeURIComponent(s.run_id)}?results=0">Trace ${esc(s.run_id)}</a>`;
+}
+function memoryResults(data){
+  const context={before:"",reopened:"After reopening, ",disabled:"Corrections off. ",restored:"Corrections restored. "};
+  const rows=data.steps.map(s=>{
+    let line;
+    if(s.kind==="reject")line=`A rejects the frame. Memory edge #${s.edge_id}.`;
+    else if(s.kind==="corrections")line=`Both shoppers use correction edges ${s.edge_ids.map(id=>"#"+id).join(", ")}.`;
+    else line=`${context[s.kind]}${s.shopper} ${s.visible?"sees the frame at "+s.score:"doesn’t see the frame"}. ${s.exact_count} exact matches.`;
+    return `<li>${esc(line)} ${proofTrace(s)}</li>`;
+  });
+  return `<p>“${esc(data.query)}” · ${esc(data.product_id)}</p><ol>${rows.join("")}</ol>
+    <b>${data.passed?"A’s rejection stayed private. Restoring the corrections brought back B’s original results and score.":"Memory or restoration check failed. Review the traces."}</b>`;
+}
+function tierResults(data){
+  const [deny,auto,queue]=data.steps;
+  const change=s=>`Fix #${s.fix_id} · ${esc(s.product_id)} · ${esc(s.field)} ${esc(s.old_value??"unset")} → ${esc(s.new_value)}`;
+  const hashes=s=>`<small>Catalogue fingerprint <code>${esc(s.before)} → ${esc(s.after)}</code></small>`;
+  $("tiersOut").innerHTML=`<ol>
+    <li><b>Tier 3 · Price change denied</b> ${proofTrace(deny)}
+      <div>${esc(deny.reasons[0])}</div>${hashes(deny)}</li>
+    <li><b>Tier 1 · Published automatically</b> ${proofTrace(auto)}
+      <div>${change(auto)}</div>
+      <div>${esc(auto.reasons[1])}. Policy, simulated guard and staging passed. Edges ${auto.edge_ids.map(id=>"#"+id).join(", ")}.</div>
+      ${hashes(auto)}<button type="button" id="undoProof">Roll back fix #${auto.fix_id}</button>
+      <div role="status" id="undoResult"></div></li>
+    <li><b>Tier 2 · <span id="reviewState">Queued for review</span></b> ${proofTrace(queue)}
+      <div>${change(queue)}</div><div>${esc(queue.reasons[1])}</div>
+      <button type="button" id="approveProof" disabled>Approve fix #${queue.fix_id}</button>
+      <div role="status" id="approvalResult">Roll back tier 1 first to check the original fingerprint.</div></li></ol>`;
+  $("undoProof").onclick=async()=>{
+    $("undoProof").disabled=true;
+    try{
+      const r=await proofPost("/control/api/rollback/"+auto.fix_id);
+      if(r.outcome!=="rolled_back")throw new Error(r.reasons.join(" "));
+      $("undoResult").innerHTML=`${r.restored?"Original fingerprint restored.":"Rolled back, but the catalogue also changed elsewhere."} ${proofTrace(r)}${hashes(r)}`;
+      $("approveProof").disabled=false;
+      $("approvalResult").textContent="";
+    }catch(e){$("undoResult").textContent=e.message;$("undoProof").disabled=false;}
+  };
+  $("approveProof").onclick=async()=>{
+    $("approveProof").disabled=true;
+    try{
+      const r=await proofPost("/ops/api/approve",{fix_id:queue.fix_id,expected_hash:queue.expected_hash});
+      if(r.outcome!=="published")throw new Error(r.reasons.join(" "));
+      $("reviewState").textContent="Published by reviewer";
+      $("approvalResult").textContent=r.reasons.join(". ");
+      tierPending=false;
+      $("tiersGo").textContent="Walk the safety tiers";
+    }catch(e){$("approvalResult").textContent=e.message;$("approveProof").disabled=false;}
+  };
+}
+async function runProof(kind){
+  const output=$(kind+"Out"),button=$(kind+"Go");
+  $("memoryOut").hidden=kind!=="memory";
+  $("tiersOut").hidden=kind!=="tiers";
+  $("proofTitle").textContent=kind==="memory"?"Shopper memory":"Safety tiers";
+  proof.showModal();
+  if(kind==="tiers" && tierPending)return;
+  output.textContent="Checking the demo catalogue…";
+  button.disabled=true;
+  try{
+    const data=await proofPost("/control/api/proof/"+kind);
+    if(kind==="memory")output.innerHTML=memoryResults(data);
+    else{tierResults(data);tierPending=true;button.textContent="Resume safety tiers";}
+  }catch(e){output.textContent=e.message;}
+  finally{button.disabled=false;}
+}
+$("memoryGo").onclick=()=>runProof("memory");
+$("tiersGo").onclick=()=>runProof("tiers");
 
 function block(key,query){
   if(blocks[key])return blocks[key];
@@ -171,13 +274,13 @@ function onEvent(ev){
 async function inspectFix(id){
   const r=await fetch(`/control/api/fix/${id}`),d=await r.json();
   if(!r.ok){$("inspectBody").textContent=d.detail||"Record unavailable";}
-  else $("inspectBody").innerHTML=`<p><b>Fix #${d.id}</b> · ${esc(d.product_id)} · ${esc(d.field)}: ${esc(d.old??"(empty)")} → ${esc(d.new)}</p><p>Evidence signals: ${esc(JSON.stringify(d.evidence.signals||[]))}</p><p>Tier ${esc(d.tier)} · policy: ${esc((d.policy.reasons||[]).join("; "))}</p><p>Guard: ${esc(JSON.stringify(d.guard))}</p><p>Staging: ${esc(d.staging||"No staging result recorded")}</p><p>Edges: ${esc(JSON.stringify(d.edges.map(e=>({id:e.id,active:e.active,rel:e.rel}))))}</p><p>Rollback: ${esc(d.rollback.status)}</p>`;
+  else $("inspectBody").innerHTML=`<p><b>Fix #${d.id}${d.simulated?" (simulated)":""}</b> · ${esc(d.product_id)} · ${esc(d.field)}: ${esc(d.old??"(empty)")} → ${esc(d.new)}</p><p>Evidence signals: ${esc(JSON.stringify(d.evidence.signals||[]))}</p><p>Tier ${esc(d.tier)} · policy: ${esc((d.policy.reasons||[]).join("; "))}</p><p>Guard: ${esc(JSON.stringify(d.guard))}</p><p>Staging: ${esc(d.staging||"No staging result recorded")}</p><p>Edges: ${esc(JSON.stringify(d.edges.map(e=>({id:e.id,active:e.active,rel:e.rel}))))}</p><p>Rollback: ${esc(d.rollback.status)}</p>`;
   $("inspector").showModal();
 }
 $("closeInspector").onclick=()=>$("inspector").close();
 
 function onFix(ev){
-  const d=ev.data,b=runBlock[d.run_id]||block("fix"+d.id,"Manual fix");
+  const d=ev.data,b=runBlock[d.run_id]||block("fix"+d.id,d.simulated?"Simulated fix":"Manual fix");
   let e=document.getElementById("fx"+d.id);
   const g=d.guard||{};
   const html=`<div style="display:flex;gap:12px;align-items:flex-start">${thumb(d.product_id)}<div><b>Proposed fix #${esc(d.id)}:</b> ${esc(d.field)}: <span class="old">${esc(d.old==null?"(empty)":d.old)}</span> <span class="arrow">&rarr;</span> <span class="new-v">${esc(d.new)}</span>

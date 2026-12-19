@@ -53,6 +53,13 @@ _T = {"transparent": ("transparency", "transparent"), "clear": ("transparency", 
       "thick": ("thickness", "thick"), "chunky": ("thickness", "thick"), "bold": ("thickness", "thick"),
       "mota": ("thickness", "thick"), "mote": ("thickness", "thick"), "moti": ("thickness", "thick"),
       "keyhole": ("bridge", "keyhole"), "saddle": ("bridge", "saddle"), "rimless": ("rim", "rimless")}
+_PASTEL_HUES = {"pink", "purple", "blue", "green", "yellow", "orange"}
+_PASTEL_SHADE_WORD = re.compile(
+    r"\b(?:very\s+)?(?:light|lighter|pale|paler)\s+(?=(?:" +
+    "|".join(re.escape(c) for c in sorted(
+        (word for word, value in _C.items() if value in _PASTEL_HUES), key=len, reverse=True)) +
+    r")\b)"
+)
 _SIZE = dict(SIZE, **{"oversized": "large", "huge": "large", "bade": "large", "chote": "small", "chhote": "small", "petite": "small"})
 _GENDER = dict(GENDER, **{"ladko": "men", "ladkon": "men", "mard": "men", "ladki": "women",
                           "ladkiyon": "women", "aurat": "women", "unisex": "unisex"})
@@ -72,7 +79,7 @@ _NEG = set(NEG_BEFORE) | {"bina", "without", "hatao", "except"}
 _FILLER = set(STOP) | {"wala", "wali", "wale", "chahiye", "chahie", "dikhao", "dikha", "show", "me", "mujhe",
                        "want", "need", "looking", "for", "a", "an", "the", "of", "in", "my", "i", "bit",
                        "something", "some", "hai", "ho", "se", "ko", "aur", "ya", "and", "or", "but", "pair",
-                       "kuch", "koi", "is", "are", "to", "on", "that", "look", "looks", "good", "nice"}
+                       "kuch", "koi", "is", "are", "to", "on", "that", "look", "looks", "good", "nice", "more"}
 VOCAB = {}
 for _d, _k in ((_C, "colour"), (_S, "shape"), (_M, "material"), (KIND, "kind"), (_GENDER, "gender"),
                (_SIZE, "size"), (_T, "trait"), (_SO, "softlook")):
@@ -348,6 +355,9 @@ def lexicon_parse(text):
     # constraint when the shopper states one too (for example, "gold frame with silver temples").
     temple_colours = "|".join(sorted((re.escape(c) for c in _C), key=len, reverse=True))
     t = re.sub(rf"\b(?:{temple_colours})\s+(?:temples?|arms?)\b", " ", t)
+    # A light/pale adjective only implies pastel when it modifies a supported hue. Keep
+    # unrelated uses such as "lighter frames" and "lightweight" out of pastel intent.
+    t = _PASTEL_SHADE_WORD.sub("pastel ", t)
     t = t.replace("cat eye", "cateye").replace("cat-eye", "cateye").replace("see through", "seethrough")
     t = t.replace("see-through", "seethrough").replace("semi transparent", "translucent")
     t = t.replace("semi-transparent", "translucent")

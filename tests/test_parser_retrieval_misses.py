@@ -35,3 +35,33 @@ def test_explicit_frame_colour_survives_temple_colour():
 def test_unseen_temple_colour_synonym_is_removed():
     parsed = lexicon_parse("silver temples, round frame")
     assert parsed["must"] == [{"field": "shape", "values": ["round"]}]
+
+
+def test_pale_shade_phrases_add_pastel_intent_and_keep_color():
+    for text in ("lighter pink frames", "pale pink frames", "more pastel pink frames"):
+        parsed = lexicon_parse(text)
+        assert {"field": "pastel", "values": ["yes"]} in parsed["must"]
+        assert {"field": "colour", "values": ["pink"]} in parsed["must"]
+
+
+def test_pale_shade_phrases_keep_other_conditions_and_negation():
+    parsed = lexicon_parse("very pale pink round frames, not black")
+    assert {"field": "pastel", "values": ["yes"]} in parsed["must"]
+    assert {"field": "colour", "values": ["pink"]} in parsed["must"]
+    assert {"field": "shape", "values": ["round"]} in parsed["must"]
+    assert {"field": "colour", "values": ["black"]} in parsed["avoid"]
+    negative = lexicon_parse("not pale pink frames")
+    assert {"field": "pastel", "values": ["yes"]} in negative["avoid"]
+    assert {"field": "colour", "values": ["pink"]} in negative["must"]
+
+
+def test_lighter_frames_and_lightweight_pink_do_not_mean_pastel():
+    for text in ("lighter frames", "lightweight pink frames", "pale greenhouse"):
+        parsed = lexicon_parse(text)
+        assert all(c["field"] != "pastel" for op in ("must", "prefer", "avoid") for c in parsed[op])
+
+
+def test_not_light_pink_preserves_the_avoid():
+    parsed = lexicon_parse("not light pink frames")
+    assert {"field": "pastel", "values": ["yes"]} in parsed["avoid"]
+    assert {"field": "colour", "values": ["pink"]} in parsed["must"]

@@ -15,7 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
-from app import actions, checks, config, fakes, graph, rank, tagging, trace, verify
+from app import actions, checks, config, fakes, graph, policy, rank, tagging, trace, verify
 from app import llm as llm_mod
 
 
@@ -25,8 +25,13 @@ MAX_FRAMES = 20
 CONF_MIN = 0.5
 
 
+EVENTS_DDL = "CREATE TABLE IF NOT EXISTS repair_events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, event TEXT, detail TEXT)"
+MAX_RETRIES = 2
+
+
 def init(con):
     checks.init(con)  # the dead_ends table lives next to the other shared tables
+    con.execute(EVENTS_DDL)
 
 
 def _norm(conds):
@@ -88,7 +93,8 @@ def replay(con, de):
                          req.get("size"), req.get("rx"), trace_on=False)
     ok = bool(r["results"]) and not r["no_match"] and not r["relaxed"] and not r["clarify"]
     return ok, {"results": len(r["results"]), "no_match": r["no_match"], "relaxed": r["relaxed"] is not None,
-                "ids": [c["product_id"] for c in r["results"][:5]]}
+                "ids": [c["product_id"] for c in r["results"][:5]],
+                "frames": [c["product_id"] for c in r["results"][:10] if not c.get("close_match")]}
 
 
 # ---------------------------------------------------------------- evaluation
@@ -338,25 +344,50 @@ def _finish(con, de, run_id, status, why, before, after, outcomes, batch, unfixa
                 (status, json.dumps(before), json.dumps(after), json.dumps(report), time.time(), why,
                  int(bool(simulated)), de["id"]))
     con.commit()
+    cases = []
     if status == "fixed":
-        _activate_cases(con, de, report["published"], after["ids"])
+        cases = _activate_cases(con, de, report["published"], after["ids"])
+        for c in cases:
+            emit("case", c)
     emit("verdict", {"status": status, "simulated": bool(simulated), "why": why, "cost_usd": report["cost_usd"], "seconds": report["seconds"]})
-    return {"id": de["id"], "status": status, "why": why, "before": before, "after": after, "report": report}
+    return {"id": de["id"], "status": status, "why": why, "before": before, "after": after, "report": report,
+            "cases": cases}
 
 
 def _activate_cases(con, de, published, after_ids):
-    """A fixed dead end protects itself: each repaired frame must stay in the results."""
+    """A fixed dead end protects itself. The expected frames are the repaired frames that actually appeared in a
+    replay of the shopper's whole request (not the strict candidates, which ignore size, face shape and rx). Each
+    new case is run once straight away; one that fails is left `open` instead of blocking later publishes.
+    -> [{case_id, product_id, passed}]"""
     checks.init(con)
     note = "dead_end:%d" % de["id"]
-    have = {r[0] for r in con.execute("SELECT product_id FROM search_cases WHERE note=? AND status='active'", (note,))}
-    for o in published:
-        if o["product_id"] in after_ids and o["product_id"] not in have:
-            have.add(o["product_id"])
-            con.execute("INSERT INTO search_cases (ts,query,conditions,product_id,expect,status,run_id,note,fix_id) "
-                        "VALUES (?,?,?,?,?,?,?,?,?)",
-                        (time.time(), de["query"], json.dumps(de["cond"]), o["product_id"], "present", "active",
-                         de["run_id"], note, o["fix_id"]))
+    have = {r[0] for r in con.execute("SELECT product_id FROM search_cases WHERE note=? AND status IN ('active','open')",
+                                      (note,))}
+    ok, rp = replay(con, de)
+    if ok is False:
+        return []  # the whole request still fails, so there is nothing true to protect
+    appeared = rp["frames"] if rp else list(after_ids)  # an in-memory database cannot replay: strict ids instead
+    want = [o for o in published if o["product_id"] in appeared]
+    if not want and published and appeared:
+        want = [{"product_id": appeared[0], "fix_id": published[0]["fix_id"]}]  # the repair worked, a neighbour shows it
+    eng = checks._engine(con)
+    out = []
+    for o in want:
+        if o["product_id"] in have:
+            continue
+        have.add(o["product_id"])
+        cur = con.execute("INSERT INTO search_cases (ts,query,conditions,product_id,expect,status,run_id,note,fix_id) "
+                          "VALUES (?,?,?,?,?,?,?,?,?)",
+                          (time.time(), de["query"], json.dumps(de["cond"]), o["product_id"], "present", "active",
+                           de["run_id"], note, o["fix_id"]))
+        case = {"id": cur.lastrowid, "query": de["query"], "conditions": json.dumps(de["cond"]),
+                "product_id": o["product_id"], "expect": "present"}
+        passed = checks.evaluate_case(eng, case)
+        con.execute("UPDATE search_cases SET last_result=?, last_run=?, status=? WHERE id=?",
+                    (int(passed), time.time(), "active" if passed else "open", case["id"]))
+        out.append({"case_id": case["id"], "product_id": o["product_id"], "passed": passed})
     con.commit()
+    return out
 
 
 def recheck(con, de_id):
@@ -407,3 +438,158 @@ def make_guard(db_path, run_id, live=False):
         return fakes.FakeGuard()
     from app.guard import Guard
     return Guard(db_path=db_path, run_id=run_id)
+
+
+# ------------------------------------------------- staging refuses a conflicting correction
+def fingerprint(con):
+    """Hash of everything a correction can change in the live catalogue: products, tags, corrected_to edges,
+    published fixes and regression cases."""
+    h = hashlib.sha256()
+    for sql in ("SELECT * FROM products ORDER BY product_id",
+                "SELECT * FROM edges WHERE rel='corrected_to' ORDER BY id",
+                "SELECT * FROM regression_cases ORDER BY id",
+                "SELECT id,product_id,field,new_value,status FROM fixes ORDER BY id"):
+        try:
+            h.update(json.dumps(con.execute(sql).fetchall(), default=str).encode())
+        except sqlite3.Error:
+            h.update(b"-")
+    if actions._has(con, "tags"):
+        h.update(json.dumps(con.execute("SELECT * FROM tags ORDER BY product_id,trait").fetchall(), default=str).encode())
+    return h.hexdigest()[:16]
+
+
+def break_case(con, case_id):
+    """Stage a correction that contradicts an active case (flip a trait the case asks for on its expected frame)
+    and report whether staging refuses it. Nothing is published, so the live catalogue is left as it was.
+    -> {rejected, case_id, frame_id, field, new_value, assertion, expected, got, before, after}"""
+    init(con)
+    actions.init(con)
+    row = con.execute("SELECT id,query,conditions,product_id,expect FROM search_cases WHERE id=? AND status='active'",
+                      (case_id,)).fetchone()
+    if not row:
+        raise KeyError("no active case %s" % case_id)
+    case = dict(zip(["id", "query", "conditions", "product_id", "expect"], row))
+    cond = json.loads(case["conditions"] or "{}")
+    pid = case["product_id"]
+    before = fingerprint(con)
+    tried = []
+    for c in cond.get("must") or []:
+        field = c["field"]
+        if field not in policy.VOCAB:
+            continue
+        cur = actions.current_value(con, pid, field)
+        for new in sorted(policy.VOCAB[field] - set(map(str, c["values"])) - {str(cur)}):
+            fix = {"product_id": pid, "field": field, "new_value": new, "weights": None}
+            st = actions.staging_copy(con)
+            try:
+                actions._edges_for(st, fix, "staging")
+                ok_case, detail = checks.explain_case(checks._engine(st), case)
+            finally:
+                st.close()
+            tried.append((field, new))
+            if not ok_case:
+                ok, bad, _ = actions.stage_and_check(con, fix, "staging")
+                key = "case:search:%d" % case["id"]
+                rejected = (not ok) and key in bad
+                return {"rejected": rejected, "case_id": case["id"], "frame_id": pid, "field": field,
+                        "new_value": new, "failed_checks": bad, "expected": detail["expected"],
+                        "got": detail["got"],
+                        "assertion": "case %d failed: frame %s expected %s, got %s (after setting %s to %r)" % (
+                            case["id"], pid, detail["expected"], detail["got"], field, new),
+                        "before": before, "after": fingerprint(con)}
+    raise ValueError("no trait flip on %s breaks case %s (tried %s)" % (pid, case_id, tried[:6]))
+
+
+# ------------------------------------------------------------ automatic worker
+def _request_key(de):
+    r = de["cond"].get("request") or {}
+    text = " ".join(sorted((r.get("text") or de["query"] or "").lower().split()))
+    return json.dumps([text, r.get("size"), r.get("face_shape"), r.get("rx"), r.get("shopper_id")],
+                      sort_keys=True, default=str)
+
+
+def _event(con, event, detail=None):
+    con.execute("INSERT INTO repair_events (ts,event,detail) VALUES (?,?,?)",
+                (time.time(), event, json.dumps(detail, default=str)))
+    con.commit()
+
+
+def run_once(db, live=False, llm=None, guard=None, budget=None, max_retries=MAX_RETRIES, out=print):
+    """One bounded pass over the open dead ends. Same normalised request: repaired once, the rest marked
+    `duplicate`. Each dead end gets 1 try plus `max_retries` more across passes, then `retries_exhausted`.
+    Stops with a `budget_exhausted` event once today's repair spend reaches the daily budget; search is never
+    involved, so it keeps working. -> {"handled": [...], "stopped": reason or None}"""
+    budget = llm_mod.REPAIR_DAILY_BUDGET_USD if budget is None else budget
+    con = sqlite3.connect(db)
+    handled, stopped = [], None
+    try:
+        actions.init(con)
+        init(con)
+        ids = [r[0] for r in con.execute("SELECT id FROM dead_ends WHERE status IN ('open','still_open') "
+                                         "ORDER BY occurrences DESC, id")]
+        seen = {}
+        for de_id in ids:
+            de = _de(con, de_id)
+            k = _request_key(de)
+            if k in seen:
+                con.execute("UPDATE dead_ends SET status='duplicate', note=?, updated=? WHERE id=?",
+                            ("same request as dead end #%d" % seen[k], time.time(), de_id))
+                con.commit()
+                handled.append({"id": de_id, "status": "duplicate"})
+                continue
+            seen[k] = de_id
+            if (de.get("attempts") or 0) >= 1 + max_retries:
+                con.execute("UPDATE dead_ends SET status='retries_exhausted', note=?, updated=? WHERE id=?",
+                            ("gave up after %d tries; needs a person" % (1 + max_retries), time.time(), de_id))
+                con.commit()
+                handled.append({"id": de_id, "status": "retries_exhausted"})
+                continue
+            spent = llm_mod.repair_spent_today(con)
+            if spent >= budget:
+                _event(con, "budget_exhausted", {"spent_usd": round(spent, 4), "budget_usd": budget, "next": de_id})
+                out("budget_exhausted: spent $%.4f of $%.2f today; stopping" % (spent, budget))
+                stopped = "budget_exhausted"
+                break
+            con.execute("UPDATE dead_ends SET attempts=COALESCE(attempts,0)+1 WHERE id=?", (de_id,))
+            con.commit()
+            run_id = "dead-end-%d-%s" % (de_id, trace.new_run_id())
+            try:
+                res = repair(con, de_id, guard or make_guard(db, run_id, live), llm or make_llm(db, run_id, live),
+                             run_id=run_id)
+            except config.SimulatedRefused as e:
+                _event(con, "refused", {"id": de_id, "why": str(e)})
+                stopped = "refused"
+                break
+            handled.append({"id": de_id, "status": res["status"]})
+            if res["status"] == "model_unavailable":
+                _event(con, "model_unavailable", {"id": de_id})
+                stopped = "model_unavailable"
+                break
+        return {"handled": handled, "stopped": stopped}
+    finally:
+        con.close()
+
+
+def main(argv=None):
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--db", default="data/app.db")
+    ap.add_argument("--watch", action="store_true", help="repeat every --every seconds until the budget runs out")
+    ap.add_argument("--live", action="store_true", help="use the real model clients (spends money)")
+    ap.add_argument("--every", type=float, default=60.0)
+    ap.add_argument("--budget", type=float, default=None, help="daily repair budget in USD")
+    a = ap.parse_args(argv)
+    while True:
+        try:
+            res = run_once(a.db, a.live, budget=a.budget)
+        except config.SimulatedRefused as e:
+            print("Refused: %s" % e)
+            return 2
+        print(json.dumps(res))
+        if not a.watch or res["stopped"]:
+            return 0
+        time.sleep(a.every)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -270,3 +270,8 @@ try:  # the ops page is built separately; mount it when it is there
     app.include_router(_ops_router)
 except Exception as _e:  # noqa: BLE001
     print("ops router not mounted:", type(_e).__name__)
+try:  # the control room screen (live repair view); optional like the ops page
+    from app.control import router as _control_router
+    app.include_router(_control_router)
+except Exception as _e:  # noqa: BLE001
+    print("control router not mounted:", type(_e).__name__)

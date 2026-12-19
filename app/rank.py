@@ -1,0 +1,279 @@
+"""Filter on must/avoid, then a weighted score. Arrays are built once at startup.
+
+score = 3.0*look + 1.5*memory + 1.0*face + 1.0*size + 1.0*rx + 0.3*lex + 0.1*pop
+  look   mean over must and prefer conditions: must = trust in the tag (catalogue 0.6, photo = its
+         confidence, correction 1.0); prefer = degree of match (shape blends use the shape weights,
+         pastel uses the pastel score). With no conditions it is 0.5.
+  memory tanh of liked(+) / rejected(-) edges: a frame-edge counts by the share of traits
+         (colour, shape, material, rim, thickness) the candidate shares with that frame, a trait-edge
+         counts 1 on frames that have the trait. Edge weight multiplies.
+  face   shape weights . the face rule (graph edges face:<shape> -suits_face-> trait:shape=<s>), -1..1
+  size   only when the shopper gives a band. The band itself is a hard filter. Inside it, mm distance from
+         the band centre when frame width is known (basis "mm"), otherwise 1.0 (basis "band").
+  rx     strong minus power: favours small lenses and full rims, -1..1 scaled by power over -3.
+  lex    share of query words found in the frame's name and fields (tie-break)
+  pop    purchases / max purchases (tie-break)
+"""
+import json
+import re
+
+import numpy as np
+
+from app.catalog import connect
+from app import graph
+from app.parse import SHAPES, rx_strength
+
+W = dict(look=3.0, memory=1.5, face=1.0, size=1.0, rx=1.0, lex=0.3, pop=0.1)
+
+# STYLE GUIDANCE, not a measured effect: purchases in the data carry no face signal.
+# Common eyewear advice: contrast the face's lines. Values are -1..1 per frame shape.
+FACE_RULES = {
+    "round":  {"square": 1.0, "rectangle": 1.0, "geometric": 0.6, "browline": 0.6, "cat_eye": 0.2,
+               "aviator": 0.0, "oval": -0.3, "round": -1.0},
+    "square": {"round": 1.0, "oval": 0.8, "aviator": 0.6, "cat_eye": 0.4, "geometric": 0.0,
+               "browline": 0.0, "rectangle": -0.5, "square": -1.0},
+    "oval":   {"rectangle": 0.4, "square": 0.4, "aviator": 0.4, "cat_eye": 0.4, "round": 0.3,
+               "oval": 0.3, "geometric": 0.3, "browline": 0.3},
+    "heart":  {"oval": 0.8, "round": 0.8, "aviator": 0.5, "rectangle": 0.2, "square": 0.0,
+               "cat_eye": -0.4, "browline": -0.6, "geometric": 0.0},
+    "oblong": {"round": 0.8, "square": 0.6, "aviator": 0.5, "geometric": 0.4, "cat_eye": 0.2,
+               "oval": 0.0, "browline": 0.2, "rectangle": -0.8},
+}
+BAND_MM = {"small": 131.0, "medium": 136.0, "large": 142.0}  # centres of catalogue frame widths
+CAT = ["colour", "transparency", "shape", "size", "rim", "material", "thickness", "bridge", "gender", "kind"]
+MEM_KEYS = ["colour", "shape", "material", "rim", "thickness"]
+LOOK_TRAITS = {"colour", "transparency", "pastel", "shape", "thickness", "bridge"}
+TOK = re.compile(r"[a-z0-9]+")
+
+
+def seed_graph_rules(con):
+    """Write the face rule table and the frame size edges into the graph (once)."""
+    graph.init(con)
+    if con.execute("SELECT 1 FROM edges WHERE rel='suits_face' LIMIT 1").fetchone():
+        return
+    rows = [(f"face:{f}", "suits_face", graph.trait_node("shape", s), w, "style_guidance", 1, 0)
+            for f, d in FACE_RULES.items() for s, w in d.items()]
+    con.executemany("INSERT INTO edges (src,rel,dst,weight,source,active,ts) VALUES (?,?,?,?,?,?,?)", rows)
+    con.commit()
+
+
+def face_vector(con, face):
+    """shape -> weight from the graph, falling back to the table."""
+    vec = {s: 0.0 for s in SHAPES}
+    if not face:
+        return vec
+    face = face.lower()
+    edges = graph.neighbors(con, f"face:{face}", "suits_face")
+    for e in reversed(edges):
+        name, val = graph.split_trait(e["dst"])
+        if name == "shape" and val in vec:
+            vec[val] = float(e["weight"])
+    if not edges:
+        vec.update(FACE_RULES.get(face, {}))
+    return vec
+
+
+class Index:
+    def __init__(self, con):
+        con.row_factory = None
+        cols = [r[1] for r in con.execute("PRAGMA table_info(products)")]
+        rows = [dict(zip(cols, r)) for r in con.execute("SELECT * FROM products ORDER BY product_id")]
+        self.rows = rows
+        self.ids = [r["product_id"] for r in rows]
+        self.pos = {p: i for i, p in enumerate(self.ids)}
+        n = len(rows)
+        traits = graph.all_effective_traits(con)
+        self.traits = [traits.get(p, {}) for p in self.ids]
+        self.arr, self.conf, self.src = {}, {}, {}
+        for f in CAT:
+            self.arr[f] = np.array([t.get(f, {}).get("value") for t in self.traits], dtype=object)
+            self.conf[f] = np.array([t.get(f, {}).get("confidence", 0.0) for t in self.traits], dtype=float)
+            self.src[f] = np.array([t.get(f, {}).get("source") for t in self.traits], dtype=object)
+        self.mat_specific = np.array([r.get("material") for r in rows], dtype=object)
+        self.colourset = []
+        for r, t in zip(rows, self.traits):
+            c = t.get("colour")
+            if c and c["source"] == "catalogue":
+                self.colourset.append({graph.norm_catalogue("colour", x) for x in json.loads(r.get("colors") or "[]")}
+                                      | {c["value"]})
+            else:
+                self.colourset.append({c["value"]} if c else set())
+        self.pastel = np.array([t["pastel"]["value"] if "pastel" in t else np.nan for t in self.traits], float)
+        self.pastel_conf = np.array([t["pastel"]["confidence"] if "pastel" in t else 0.0 for t in self.traits])
+        self.price = np.array([np.nan if r.get("price") is None else r["price"] for r in rows], float)
+        self.width = np.array([np.nan if r.get("frame_width_mm") is None else r["frame_width_mm"] for r in rows], float)
+        self.lens = np.array([np.nan if r.get("lens_width_mm") is None else r["lens_width_mm"] for r in rows], float)
+        self.shape_w = np.zeros((n, len(SHAPES)))
+        ix = {s: i for i, s in enumerate(SHAPES)}
+        for i, t in enumerate(self.traits):
+            s = t.get("shape")
+            if s and s["value"] in ix:
+                self.shape_w[i, ix[s["value"]]] = 1.0
+        if con.execute("SELECT 1 FROM sqlite_master WHERE name='tags'").fetchone():
+            for pid, ev in con.execute("SELECT product_id,evidence FROM tags WHERE trait='shape' AND source!='catalogue'"):
+                try:
+                    w = json.loads(ev).get("merged_weights")
+                except (ValueError, TypeError, AttributeError):
+                    w = None
+                if w and pid in self.pos and self.traits[self.pos[pid]].get("shape", {}).get("source") == "photo":
+                    self.shape_w[self.pos[pid]] = [float(w.get(s, 0.0)) for s in SHAPES]
+        self.shape_ix = ix
+        pop = dict(con.execute("SELECT product_id,COUNT(*) FROM purchases GROUP BY product_id")) \
+            if con.execute("SELECT 1 FROM sqlite_master WHERE name='purchases'").fetchone() else {}
+        pa = np.array([pop.get(p, 0) for p in self.ids], float)
+        self.pop = pa / pa.max() if pa.size and pa.max() > 0 else pa
+        self.doc = [set(TOK.findall(" ".join(str(r.get(k) or "") for k in
+                                              ("name", "brand", "color_raw", "material_raw", "shape_raw",
+                                               "rim_raw", "size_raw", "kind", "gender")).lower()))
+                    for r in rows]
+        self._cache = {}
+        self.signature = signature(con)
+
+    def __len__(self):
+        return len(self.ids)
+
+    # -- conditions ----------------------------------------------------
+    def mask(self, cond):
+        key = (cond["field"], tuple(map(str, cond["values"])))
+        if key in self._cache:
+            return self._cache[key]
+        f, v = cond["field"], cond["values"]
+        n = len(self)
+        if f == "price_max":
+            m = np.nan_to_num(self.price, nan=1e18) <= float(v[0])
+        elif f == "pastel":
+            m = (self.pastel >= 0.5) if "yes" in v else (self.pastel < 0.5)
+            m = np.where(np.isnan(self.pastel), False, m)
+        elif f == "colour":
+            vs = set(v)
+            m = np.array([bool(s & vs) for s in self.colourset])
+        elif f == "material":
+            m = np.isin(self.arr["material"], v) | np.isin(self.mat_specific, v)
+        elif f == "gender":
+            vs = list(v) if list(v) == ["unisex"] else list(v) + ["unisex"]
+            m = np.isin(self.arr["gender"], vs)
+        elif f in self.arr:
+            m = np.isin(self.arr[f], list(v))
+        else:
+            m = np.zeros(n, bool)
+        m = np.asarray(m, bool)
+        if len(self._cache) < 500:
+            self._cache[key] = m
+        return m
+
+    def has_values(self, field):
+        """False when no frame carries this trait at all (no photo tags yet)."""
+        if field == "pastel":
+            return bool((~np.isnan(self.pastel)).any())
+        if field in self.arr:
+            return any(v is not None for v in self.arr[field])
+        return True
+
+    def frame(self, i):
+        t = self.traits[i]
+        r = self.rows[i]
+        return {"product_id": self.ids[i], "traits": t, "colours": sorted(self.colourset[i]),
+                "material_specific": r.get("material"), "price": r.get("price"),
+                "pastel": None if np.isnan(self.pastel[i]) else float(self.pastel[i]), "row": r}
+
+    # -- ranking -------------------------------------------------------
+    def candidates(self, must, avoid):
+        ok = np.ones(len(self), bool)
+        for c in must:
+            ok &= self.mask(c)
+        for c in avoid:
+            ok &= ~self.mask(c)
+        return ok
+
+    def rank(self, must, prefer, avoid, query_tokens=(), face=None, face_vec=None, size=None, rx=None,
+             memory=(), exclude=(), k=30, ok=None):
+        """-> list of (index, components dict), best first."""
+        if ok is None:
+            ok = self.candidates(must, avoid)
+        for pid in exclude:
+            if pid in self.pos:
+                ok = ok.copy()
+                ok[self.pos[pid]] = False
+        idx = np.nonzero(ok)[0]
+        if idx.size == 0:
+            return []
+        parts = []
+        for c in must:
+            f = c["field"]
+            if f in self.conf:
+                parts.append(self.conf[f][idx] * self.mask(c)[idx])
+            elif f == "pastel":
+                parts.append(np.nan_to_num(self.pastel[idx]) if "yes" in c["values"] else 1 - np.nan_to_num(self.pastel[idx]))
+            else:
+                parts.append(np.ones(idx.size))
+        for c in prefer:
+            f = c["field"]
+            if f == "shape":
+                w = c.get("weights") or {s: 1.0 / len(c["values"]) for s in c["values"]}
+                parts.append(sum(float(x) * self.shape_w[idx, self.shape_ix[s]] for s, x in w.items()
+                                 if s in self.shape_ix))
+            elif f == "pastel":
+                parts.append(np.nan_to_num(self.pastel[idx]))
+            else:
+                parts.append(self.mask(c)[idx].astype(float))
+        look = np.mean(parts, axis=0) if parts else np.full(idx.size, 0.5)
+
+        fv = np.array([(face_vec or {}).get(s, 0.0) for s in SHAPES])
+        face_s = self.shape_w[idx] @ fv if face_vec else np.zeros(idx.size)
+
+        size_s, basis = np.zeros(idx.size), np.array(["none"] * idx.size, dtype=object)
+        if size in BAND_MM:
+            mm = self.width[idx]
+            have = ~np.isnan(mm)
+            size_s = np.where(have, 1 - 0.5 * np.minimum(1, np.abs(np.nan_to_num(mm) - BAND_MM[size]) / 8), 1.0)
+            basis = np.where(have, "mm", "band").astype(object)
+
+        rx_s = np.zeros(idx.size)
+        s = min(1.0, max(0.0, (-rx_strength(rx) - 3.0) / 4.0)) if rx else 0.0
+        if s > 0:
+            lens = self.lens[idx]
+            band_small = np.array([{"small": 1.0, "medium": 0.5, "large": 0.0}.get(b, 0.5) for b in self.arr["size"][idx]])
+            small = np.where(np.isnan(lens), band_small, np.clip(1 - (np.nan_to_num(lens) - 46) / 16, 0, 1))
+            rimp = np.array([{"full": 1.0, "half": 0.4, "rimless": 0.0}.get(b, 0.5) for b in self.arr["rim"][idx]])
+            rx_s = s * ((0.5 * small + 0.5 * rimp) - 0.5) * 2
+
+        mem = np.zeros(idx.size)
+        for e in memory:
+            sign = 1.0 if e["rel"] == "liked" else -1.0
+            dst, wgt = e["dst"], float(e.get("weight", 1.0))
+            if dst.startswith("frame:") and dst[6:] in self.pos:
+                j = self.pos[dst[6:]]
+                sim = np.zeros(idx.size)
+                used = 0
+                for key in MEM_KEYS:
+                    if self.arr[key][j] is not None:
+                        used += 1
+                        sim += (self.arr[key][idx] == self.arr[key][j])
+                mem += sign * wgt * (sim / used if used else sim)
+            elif dst.startswith("trait:"):
+                name, val = graph.split_trait(dst)
+                if name in self.arr:
+                    mem += sign * wgt * (self.arr[name][idx] == val)
+        mem = np.tanh(mem)
+
+        q = set(query_tokens)
+        lex = np.array([len(q & self.doc[i]) / len(q) if q else 0.0 for i in idx])
+        total = (W["look"] * look + W["memory"] * mem + W["face"] * face_s + W["size"] * size_s
+                 + W["rx"] * rx_s + W["lex"] * lex + W["pop"] * self.pop[idx])
+        order = np.lexsort((np.array(self.ids, dtype=object)[idx], -total))[:k]
+        out = []
+        for o in order:
+            out.append((int(idx[o]), {"look": float(look[o]), "memory": float(mem[o]), "face": float(face_s[o]),
+                                      "size": float(size_s[o]), "rx": float(rx_s[o]), "lex": float(lex[o]),
+                                      "pop": float(self.pop[idx[o]]), "total": float(total[o]),
+                                      "size_basis": str(basis[o])}))
+        return out
+
+
+def signature(con):
+    """Changes when corrections or tags change, so the index is rebuilt."""
+    a = con.execute("SELECT COUNT(*),COALESCE(MAX(id),0) FROM edges WHERE rel='corrected_to' AND active=1").fetchone() \
+        if con.execute("SELECT 1 FROM sqlite_master WHERE name='edges'").fetchone() else (0, 0)
+    b = con.execute("SELECT COUNT(*),COALESCE(MAX(created_at),0) FROM tags").fetchone() \
+        if con.execute("SELECT 1 FROM sqlite_master WHERE name='tags'").fetchone() else (0, 0)
+    return tuple(a) + tuple(b)

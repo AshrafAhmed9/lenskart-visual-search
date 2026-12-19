@@ -2,7 +2,7 @@ import json
 import sqlite3
 import time
 
-from app import checks, deadends, demo_loop, llm as llm_mod, rank
+from app import actions, checks, deadends, demo_loop, graph, llm as llm_mod, rank
 from app.fakes import FakeGuard, PixelVision
 from app.search import Engine
 from tests.test_deadends import PINK_Q, Vision, make_db, pink_frames, rows
@@ -189,10 +189,41 @@ def test_guard_repair_reserve_blocks_call_before_spend(tmp_path):
     con.close()
     calls = []
     g = Guard(db_path=db, run_id="dead-end-next", post=lambda p: calls.append(p))
+    assert g.repair_budget == 1.0
     g.repair_budget = 0.05
     result = g.check({"field": "colour"}, {})
     assert result["available"] is False and "budget reserve" in result["reason"]
     assert calls == []
+
+
+def test_uncertain_shape_is_a_blend_recheck_candidate_and_proposal(con):
+    # A low confidence photo shape is currently represented as photo_alt, so
+    # the blend condition is unknown and must still get one blind recheck.
+    con.execute("INSERT INTO tags VALUES (?,?,?,?,?,?,?,?,?,?)",
+                ("P2", "shape", "rectangle", 0.68, "vision_two_view", "{}", "m", "h", 1, 0))
+    con.commit()
+    must = [{"field": "shape_blend", "values": ["round", "square"]}]
+    ix = rank.Index(con)
+    fresh, _, _ = deadends.pick_candidates(con, ix, must, [], "round square blend")
+    assert "P2" in [ix.ids[i] for i in fresh]
+    deadends.init(con)
+    con.execute("INSERT INTO tag_candidates (product_id,trait,value,confidence,source,evidence,model,image_hash,"
+                "needs_review,created_at,simulated) VALUES ('P2','shape','round',0.9,'vision_two_view',?, 'm','h',0,0,0)",
+                ('{"merged_weights":{"round":0.6,"square":0.4}}',))
+    con.commit()
+    proposal = deadends.proposals(con, "P2", {"shape"}, True)
+    assert proposal == [{"product_id": "P2", "field": "shape", "new_value": "round",
+                         "weights": {"round": 0.6, "square": 0.4}}]
+
+
+def test_pastel_score_change_crossing_threshold_is_proposed(con):
+    graph.add_edge(con, "frame:P2", "corrected_to", graph.trait_node("pastel", 0.4), source="prior-fix")
+    deadends.init(con)
+    con.execute("INSERT INTO tag_candidates (product_id,trait,value,confidence,source,evidence,model,image_hash,"
+                "needs_review,created_at,simulated) VALUES ('P2','pastel','0.65',0.9,'vision+pixels','{}','m','h',0,0,0)")
+    con.commit()
+    assert deadends.proposals(con, "P2", {"pastel"}, False) == [
+        {"product_id": "P2", "field": "pastel", "new_value": 0.65}]
 
 
 def test_tagger_repair_reserve_blocks_call_before_spend(tmp_path):

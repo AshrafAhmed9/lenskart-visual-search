@@ -302,3 +302,5 @@ except Exception as _e:  # noqa: BLE001
     print("control router not mounted:", type(_e).__name__)
 from app.alternatives import router as _alternatives_router
 app.include_router(_alternatives_router)
+from app.compare import router as _compare_router
+app.include_router(_compare_router)

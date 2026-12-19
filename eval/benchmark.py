@@ -192,7 +192,9 @@ def bench_all(db, rounds=5, cold_runs=5, photos=20, synth_total=10000, synth_sea
         res["synthetic_load"]["frames"] = n
         res["synthetic_trace_on"] = stats(*run_many([(lambda q=q: beng.search(q, trace_on=True)) for q in qs]),
                                           f"{SYNTH_TAG}; {n} frames; {synth_searches} searches, tracing on")
-        res.update(concurrent_http(beng, queries))
+        # Keep tiny-database smoke runs quick; the published 10k benchmark uses
+        # the full 400 requests per concurrency level.
+        res.update(concurrent_http(beng, queries, per_level=400 if n >= 10000 else 5))
         res["synthetic_load"]["index_build_s"] = round(build_s, 2)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

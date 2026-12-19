@@ -18,7 +18,7 @@ input{font:inherit;padding:5px;width:110px;text-align:right}
 </style></head><body>
 <header><h1>Unit economics</h1></header>
 <main>
-<p class="help">Green rows are measured on this repository's catalogue and one Mac (see docs/economics.md). Orange rows are assumptions: change them. Nothing here is a forecast, and conversion was never measured.</p>
+<p class="help">Green rows are measured on this repository's catalogue and one Mac (see docs/economics.md). Orange rows are assumptions: change them. The 100M-search scenario is arithmetic, not a scale test or forecast. Conversion was never measured.</p>
 
 <h2>Measured inputs</h2>
 <table id="meas"></table>
@@ -50,6 +50,8 @@ const A = [ // assumptions
  ["infra","Infra cost per month (USD)",200,"assumption, not measured"],
  ["fx","INR per USD",85,"assumption"],
  ["margin","Contribution margin per order (INR)",300,"assumption"]
+ , ["repairShare","Share of dead ends a repair actually resolves",0.5,"assumption"]
+ , ["lift","Incremental conversion on a resolved dead end",0.01,"assumption"]
 ];
 const v = {};
 function row(k,label,val,src,edit){
@@ -71,6 +73,9 @@ function calc(){
   const revH = repairs*v.t2*v.mins/60, rev = revH*v.hr/v.fx;
   const total = model+rev+v.infra, totalInr = total*v.fx;
   const orders = v.margin>0 ? totalInr/v.margin : NaN;
+  const deadEnds = v.searches*v.dead, recovered = deadEnds*v.repairShare;
+  const incrementalOrders = recovered*v.lift, benefitInr = incrementalOrders*v.margin;
+  const netInr = benefitInr-totalInr*v.fx;
   const R = [
    ["Repairs per month (new causes)",f(repairs)],
    ["Monthly model spend",`$${f(model,2)} (tagging $${f(tagSpend,2)}, repairs $${f(repSpend,2)}); text search adds $0`],
@@ -78,10 +83,12 @@ function calc(){
    ["Compute: peak rate / processes needed",`${f(peakRps,1)} req/s, ${procs} process${procs>1?"es":""} (${f(provH)} provisioned hours)`],
    ["Reviewer time and cost",`${f(revH,1)} h, $${f(rev,2)}`],
    ["Total monthly cost (model + reviewer + infra)",`$${f(total,2)} (INR ${f(totalInr)})`],
-   ["Incremental orders per month to break even",`<span class="big">${isFinite(orders)?f(Math.ceil(orders)):"set a margin"}</span>`]
+   ["Incremental orders per month to break even",`<span class="big">${isFinite(orders)?f(Math.ceil(orders)):"set a margin"}</span>`],
+   ["Illustrative resolved dead ends / incremental orders",`${f(recovered)} / ${f(incrementalOrders)}`],
+   ["Illustrative net contribution after monthly costs",`INR ${f(netInr)} (before tax; assumptions only)`]
   ];
   document.getElementById("out").innerHTML = R.map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join("");
-  document.getElementById("notes").textContent = "Busy hours is search time only. Processes needed assumes the single-client throughput holds, which the concurrency run did not show: throughput fell as clients rose, so treat the process count as a floor. The model spend ignores the vision check, which is off by default.";
+  document.getElementById("notes").textContent = "Busy hours is search time only. Processes needed assumes the single-client throughput holds, which the concurrency run did not show: throughput fell as clients rose, so treat the process count as a floor. The 100M-search calculation does not prove capacity or conversion impact. The model spend ignores the vision check, which is off by default.";
 }
 document.querySelectorAll("#asm input").forEach(i=>i.addEventListener("input",calc));
 calc();

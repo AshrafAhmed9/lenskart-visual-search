@@ -49,6 +49,9 @@ UNKNOWN_FIT = 0.6
 BAND_MM = {"small": 131.0, "medium": 136.0, "large": 142.0}  # centres of catalogue frame widths
 CAT = ["colour", "transparency", "shape", "size", "rim", "material", "thickness", "bridge", "gender", "kind"]
 MEM_KEYS = ["colour", "shape", "material", "rim", "thickness"]
+SOFT = ("style", "occasion")  # opinion lists from photo tags; only ever preferences
+HIDDEN_ITEMS = ("lens_case", "accessory", "other")  # item_type values kept out of results
+ITEM_CONF = 0.6
 LOOK_TRAITS = {"colour", "transparency", "pastel", "shape", "thickness", "bridge"}
 TOK = re.compile(r"[a-z0-9]+")
 
@@ -117,6 +120,16 @@ class Index:
                 self.colourset.append({c["value"]} if c else set())
         self.pastel = np.array([t["pastel"]["value"] if "pastel" in t else np.nan for t in self.traits], float)
         self.pastel_conf = np.array([t["pastel"]["confidence"] if "pastel" in t else 0.0 for t in self.traits])
+        self.soft, self.soft_conf = {}, {}
+        for f in SOFT:
+            self.soft[f] = [set(filter(None, str(t[f]["value"]).split(","))) if f in t else set()
+                            for t in self.traits]
+            self.soft_conf[f] = np.array([t[f]["confidence"] or 0.0 if f in t else 0.0 for t in self.traits], float)
+        # catalogue errors: the photo says this is not eyewear. Hidden from search, never edited or deleted.
+        self.not_eyewear = np.array([bool((t.get("item_type") or {}).get("value") in HIDDEN_ITEMS
+                                          and ((t.get("item_type") or {}).get("confidence") or 0) >= ITEM_CONF
+                                          and (t.get("item_type") or {}).get("source") == "photo")
+                                     for t in self.traits], bool)
         self.price = np.array([np.nan if r.get("price") is None else r["price"] for r in rows], float)
         self.width = np.array([np.nan if r.get("frame_width_mm") is None else r["frame_width_mm"] for r in rows], float)
         self.lens = np.array([np.nan if r.get("lens_width_mm") is None else r["lens_width_mm"] for r in rows], float)
@@ -177,6 +190,9 @@ class Index:
             m = self.shape_photo.copy()
             for sh in v:
                 m &= self.shape_w[:, self.shape_ix[sh]] >= BLEND_MIN
+        elif f in SOFT:
+            vs = set(v)
+            m = np.array([bool(x & vs) for x in self.soft[f]])
         elif f == "colour":
             vs = set(v)
             m = np.array([bool(s & vs) for s in self.colourset])
@@ -206,6 +222,8 @@ class Index:
         """False when no frame carries this trait at all (no photo tags yet)."""
         if field == "pastel":
             return bool((~np.isnan(self.pastel)).any())
+        if field in SOFT:
+            return any(self.soft[field])
         if field in self.arr:
             return any(v is not None for v in self.arr[field])
         return True
@@ -220,7 +238,7 @@ class Index:
 
     # -- ranking -------------------------------------------------------
     def candidates(self, must, avoid):
-        ok = np.ones(len(self), bool)
+        ok = ~self.not_eyewear
         for c in must:
             ok &= self.mask(c)
         for c in avoid:
@@ -232,6 +250,7 @@ class Index:
         """-> list of (index, components dict), best first."""
         if ok is None:
             ok = self.candidates(must, avoid)
+        ok = ok & ~self.not_eyewear
         for pid in exclude:
             if pid in self.pos:
                 ok = ok.copy()
@@ -257,6 +276,8 @@ class Index:
                 parts.append(self.overlap(idx, w))
             elif f == "pastel":
                 parts.append(np.nan_to_num(self.pastel[idx]))
+            elif f in SOFT:  # an opinion: match counts by the tag's confidence
+                parts.append(self.mask(c)[idx] * self.soft_conf[f][idx])
             else:
                 parts.append(self.mask(c)[idx].astype(float))
         look = np.mean(parts, axis=0) if parts else np.full(idx.size, 0.5)

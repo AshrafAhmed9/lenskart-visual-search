@@ -13,6 +13,7 @@ import time
 
 from app import actions, checks, config, deadends, fakes, graph, policy, trace
 from app.actions import GROUPS
+from app.llm import MissingKeyError
 
 DDL = """
 CREATE TABLE IF NOT EXISTS repair_seen (feedback_id INTEGER PRIMARY KEY, outcome TEXT, ts REAL);
@@ -153,6 +154,9 @@ def main(argv=None):
         except config.SimulatedRefused as e:
             print("Refused: %s" % e)
             return 2
+        except MissingKeyError as e:
+            print("Model unavailable: %s" % e)
+            return 3
         print(json.dumps([{"id": r["id"], "status": r["status"]} for r in res]))
         return 0
     if not (a.once or a.watch):

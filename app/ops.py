@@ -21,6 +21,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse
 
 from app import actions, config, deadends, policy, trace
+from app.llm import MissingKeyError
 
 router = APIRouter()
 DB_PATH = None  # tests can set it; otherwise config.db_path() (APP_DB) is read on every request
@@ -279,9 +280,13 @@ def _run_job(jid, de_id):
         job["simulated"] = config.is_simulated(llm, guard)
         res = deadends.repair(con, de_id, guard, llm, run_id=jid, emit=emit)
         job["result"] = {"status": res["status"], "why": res.get("why")}
-        job["state"] = "done"
+        job["state"] = "model_unavailable" if res["status"] == "model_unavailable" else "done"
+        if job["state"] != "done":
+            job["error"] = res.get("why")
     except config.SimulatedRefused as e:
         job["state"], job["error"] = "refused", str(e)
+    except MissingKeyError as e:  # includes ModelUnavailable: no AWS session, never a fake fallback
+        job["state"], job["error"] = "model_unavailable", str(e)
     except Exception as e:  # noqa: BLE001  shown to the reviewer instead of killing the thread silently
         job["state"], job["error"] = "error", type(e).__name__
     finally:

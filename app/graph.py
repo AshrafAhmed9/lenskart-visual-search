@@ -25,7 +25,7 @@ CATALOGUE_TRAITS = {"color": "colour", "shape": "shape", "rim": "rim", "material
                     "size_group": "size", "kind": "kind", "gender": "gender"}
 CATALOGUE_CONF = 0.6
 PHOTO_TRAITS = ("transparency", "colour", "secondary_colour", "finish", "bridge", "rim", "thickness",
-                "pastel", "shape")
+                "pastel", "shape", "decoration", "style", "occasion", "item_type")
 
 
 def encode_blend(weights):

@@ -60,6 +60,11 @@ class LLMError(RuntimeError):
     pass
 
 
+class ModelUnavailable(MissingKeyError):
+    """No usable model session (AWS login missing or expired, wrong account, access denied). Callers show
+    a "model unavailable" state; nothing falls back to a fake model."""
+
+
 class BadJSONError(LLMError):
     pass
 
@@ -222,16 +227,30 @@ def _output_text(body: dict) -> str:
 
 
 # ---------------------------------------------------------------- Bedrock
+def provider():
+    return os.environ.get("LLM_PROVIDER", "bedrock")
+
+
+def tagger_model():
+    return os.environ.get("TAGGER_MODEL") or ("global.anthropic.claude-haiku-5-5" if provider() == "bedrock"
+                                              else "gpt-6-luna")
+
+
 def bedrock_client(profile=None, region=BEDROCK_REGION, timeout=60.0):
     """boto3 bedrock-runtime client pinned to a named profile (AWS_PROFILE_NAME, default 'hackathon').
     Never falls back to the default profile. Refuses any account except the hackathon one."""
     import boto3
     from botocore.config import Config
+    from botocore.exceptions import BotoCoreError, ClientError
     name = profile or os.environ.get("AWS_PROFILE_NAME") or "hackathon"
-    sess = boto3.Session(profile_name=name, region_name=region)
-    acct = sess.client("sts").get_caller_identity()["Account"]
+    try:
+        sess = boto3.Session(profile_name=name, region_name=region)
+        acct = sess.client("sts").get_caller_identity()["Account"]
+    except (BotoCoreError, ClientError) as e:
+        raise ModelUnavailable("AWS session for profile %s is missing or expired (%s). Run: aws login --profile %s"
+                               % (name, type(e).__name__, name))
     if acct != os.environ.get("AWS_ACCOUNT_ID", BEDROCK_ACCOUNT):
-        raise MissingKeyError("wrong AWS account for profile %s" % name)
+        raise ModelUnavailable("wrong AWS account for profile %s" % name)
     return sess.client("bedrock-runtime", config=Config(read_timeout=timeout, connect_timeout=10,
                                                          retries={"max_attempts": 1}))
 
@@ -245,7 +264,7 @@ def split_data_url(url):
 def converse_forced(client, model, system, user_text, images, schema, name, max_tokens):
     """One Converse call that must answer through a single tool whose input schema is `schema`.
     -> (http-like code, body with usage.input_tokens/output_tokens and output_text)."""
-    from botocore.exceptions import ClientError, ReadTimeoutError, EndpointConnectionError
+    from botocore.exceptions import BotoCoreError, ClientError, ReadTimeoutError, EndpointConnectionError
     content = [{"text": user_text}]
     for im in images:
         fmt, raw = split_data_url(im["image_url"])
@@ -261,10 +280,15 @@ def converse_forced(client, model, system, user_text, images, schema, name, max_
             inferenceConfig={"maxTokens": max_tokens, **({"temperature": 0} if "nova" in model else {})})
     except ClientError as e:
         err = e.response.get("Error", {})
+        if err.get("Code") in ("ExpiredTokenException", "UnrecognizedClientException", "AccessDeniedException",
+                               "InvalidSignatureException", "ExpiredToken"):
+            raise ModelUnavailable("Bedrock refused the session: %s" % err.get("Code"))
         code = e.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 500)
         return code, {"error": "%s: %s" % (err.get("Code"), str(err.get("Message"))[:300])}, None
     except (ReadTimeoutError, EndpointConnectionError):
         return 599, {}, None
+    except BotoCoreError as e:  # credentials vanished mid-run, token refresh failed
+        raise ModelUnavailable("Bedrock session error: %s" % type(e).__name__)
     text = ""
     for b in r["output"]["message"]["content"]:
         if "toolUse" in b:
@@ -281,6 +305,7 @@ class BedrockLLM(LLM):
         super().__init__(*a, cap=cap, **kw)
         self._client = client
         self.last_error = ""
+        self.throttled = 0
         self._post = self._converse_post
 
     def _converse_post(self, payload):
@@ -289,6 +314,8 @@ class BedrockLLM(LLM):
         code, body, ra = converse_forced(self._client, **payload)
         if code != 200:
             self.last_error = body.get("error", "")
+            if code == 429:
+                self.throttled += 1
         return code, body, ra
 
     def _payload(self, model, system, user_text, images, schema, schema_name, max_output_tokens):
@@ -297,7 +324,18 @@ class BedrockLLM(LLM):
 
 
 def make_llm(db_path=DEFAULT_DB, **kw):
-    """LLM_PROVIDER=bedrock picks Bedrock; anything else is OpenAI."""
-    if os.environ.get("LLM_PROVIDER", "openai") == "bedrock":
+    """LLM_PROVIDER picks the client: bedrock (default) or openai. Never returns a fake."""
+    if provider() == "bedrock":
         return BedrockLLM(db_path, **kw)
     return LLM(db_path, **kw)
+
+
+def ensure_available(llm):
+    """Fail now with ModelUnavailable instead of on the first call."""
+    if isinstance(llm, BedrockLLM) and llm._client is None:
+        llm._client = bedrock_client(timeout=llm.timeout)
+    elif type(llm) is LLM and not llm._key:
+        llm._key = load_key("OPENAI_API_KEY")
+        if not llm._key:
+            raise ModelUnavailable("OPENAI_API_KEY not found")
+    return llm

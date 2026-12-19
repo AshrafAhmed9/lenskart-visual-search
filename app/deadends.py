@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 
 from app import actions, checks, config, fakes, graph, rank, tagging, trace, verify
-from app.llm import LLM, load_key
+from app import llm as llm_mod
 
 
 FIXABLE = {"pastel": "pastel", "shape_blend": "shape", "transparency": "transparency", "colour": "colour",
@@ -243,6 +243,10 @@ def repair(con, de_id, guard, llm, run_id=None, emit=None, max_frames=MAX_FRAMES
         for r in res:
             st[r["status"]] = st.get(r["status"], 0) + 1
         emit("tag", {"statuses": st, "model": getattr(llm, "label", "real client")})
+        if any(r.get("error") == "ModelUnavailable" for r in res):
+            emit("model_unavailable", {"why": "the model session is missing or expired; nothing was changed"})
+            return {"id": de_id, "status": "model_unavailable", "skipped": True,
+                    "why": "Model unavailable: log in to AWS (aws login --profile hackathon) and run again"}
     fields = {FIXABLE[c["field"]] for c in must + avoid if c["field"] in FIXABLE} | \
              {c["field"] for c in must + avoid if c["field"] in FIXABLE}
     want_blend = any(c["field"] == "shape_blend" for c in must)
@@ -352,13 +356,11 @@ def recheck_for_source(con, source):
 
 
 def make_llm(db_path, run_id, live=False):
-    """Fake pixel-based tagger by default. live=True is the real client, with the spend cap applied."""
+    """Fake pixel-based tagger unless live=True. live=True is the configured provider (Bedrock by default),
+    with the spend cap applied; raises ModelUnavailable if there is no session. It never falls back to the fake."""
     if not live:
         return fakes.PixelVision()
-    key = load_key("OPENAI_API_KEY")
-    if not key:
-        raise RuntimeError("OPENAI_API_KEY not found; run without --live to use the fake client")
-    return LLM(db_path, run_id=run_id, api_key=key)
+    return llm_mod.ensure_available(llm_mod.make_llm(db_path, run_id=run_id))
 
 
 def make_guard(db_path, run_id, live=False):

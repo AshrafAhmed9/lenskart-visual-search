@@ -29,6 +29,8 @@ def matches(frame, cond):
         return (t.get("material", {}).get("value") in v) or (frame["material_specific"] in v)
     if f == "gender":
         return t.get("gender", {}).get("value") in (list(v) if list(v) == ["unisex"] else list(v) + ["unisex"])
+    if f in ("style", "occasion"):
+        return bool(set(str(t.get(f, {}).get("value") or "").split(",")) & set(v))
     return t.get(f, {}).get("value") in v
 
 

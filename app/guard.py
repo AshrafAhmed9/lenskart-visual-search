@@ -15,7 +15,7 @@ import time
 
 import httpx
 
-from app.llm import BEDROCK_CAP_USD, PRICES, SPEND_CAP_USD, TRACES_SQL, bedrock_client, converse_forced, MissingKeyError, cost_usd, load_key
+from app.llm import BEDROCK_CAP_USD, provider, PRICES, SPEND_CAP_USD, TRACES_SQL, bedrock_client, converse_forced, MissingKeyError, cost_usd, load_key
 
 MODEL = "claude-haiku-5-5"
 # LLM_PROVIDER=bedrock: use a model from a different provider than the tagger (Claude tags, Nova guards).
@@ -64,7 +64,7 @@ class Guard:
     def __init__(self, db_path=None, post=None, api_key=None, timeout=8.0, run_id="", cap=SPEND_CAP_USD):
         self.db_path, self.post, self.timeout, self.run_id, self.cap = db_path, post, timeout, run_id, cap
         self._key = api_key
-        self.bedrock = os.environ.get("LLM_PROVIDER") == "bedrock"
+        self.bedrock = provider() == "bedrock"
         self.model = BEDROCK_MODEL if self.bedrock else MODEL
         if self.bedrock and cap == SPEND_CAP_USD:
             self.cap = BEDROCK_CAP_USD
@@ -138,7 +138,7 @@ class Guard:
                 raise GuardUnavailable("http %s" % code)
             text = "".join(b.get("text", "") for b in body.get("content") or [] if b.get("type") == "text")
             verdict = parse_verdict(text)
-        except (GuardUnavailable, MissingKeyError) as e:
+        except (GuardUnavailable, MissingKeyError) as e:  # includes ModelUnavailable
             self._log("unavailable", 0, 0, int((time.monotonic() - t0) * 1000))
             return {**down, "reason": str(e)}
         except (httpx.HTTPError, ValueError, TypeError, AttributeError, KeyError):

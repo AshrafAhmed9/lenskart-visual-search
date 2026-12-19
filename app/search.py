@@ -321,10 +321,34 @@ class Engine:
                     said[-1] += " (catalogue)"
         return said, unknown
 
+    @staticmethod
+    def _suggestions(fr, soft):
+        """Visual reasons behind a style or occasion match, worded as a suggestion, never a fact."""
+        t, out = fr["traits"], []
+        shape = str(t.get("shape", {}).get("value") or "").replace("_", " ")
+        for c in soft:
+            have = set(filter(None, str(t.get(c["field"], {}).get("value") or "").split(",")))
+            hit = [v for v in c["values"] if v in have]
+            conf = t.get(c["field"], {}).get("confidence")
+            if not hit or not conf or t[c["field"]].get("source") != "photo":
+                continue
+            looks = [str(t.get("finish", {}).get("value") or "").replace("other", "") + " "
+                     + str(t.get("colour", {}).get("value") or "")]
+            words = [w for w in str(t.get("style", {}).get("value") or "").split(",") if w and w != hit[0]][:1]
+            looks.append(" ".join(words + [shape]))
+            deco = t.get("decoration", {}).get("value")
+            if deco and deco != "none":
+                looks.append("with " + deco)
+            out.append("Suggestion, %s: %s. A model's opinion from the photo, confidence %.1f"
+                       % (hit[0], ", ".join(x.strip() for x in looks if x.strip()), conf))
+        return out
+
     def _card(self, fr, comp, conds, face, size, rx, vis):
         r, t = fr["row"], fr["traits"]
         why = []
-        said, unknown = self._claims(fr, conds)
+        soft = [c for c in conds if c["field"] in rank.SOFT]
+        said, unknown = self._claims(fr, [c for c in conds if c["field"] not in rank.SOFT])
+        why.extend(self._suggestions(fr, soft))
         if said:
             why.append("Matches what you asked for: " + ", ".join(dict.fromkeys(said)))
         if unknown:
@@ -395,8 +419,10 @@ def build_graph(con):
     rows = []
     for pid, traits in graph.all_effective_traits(con).items():
         for name, t in traits.items():
-            rows.append((f"frame:{pid}", "has_trait", graph.trait_node(name, t["value"]), t["confidence"],
-                         "build", 1, now))
+            for v in (str(t["value"]).split(",") if name in ("style", "occasion") else [t["value"]]):
+                if v:
+                    rows.append((f"frame:{pid}", "has_trait", graph.trait_node(name, v), t["confidence"],
+                                 "build", 1, now))
         if "size" in traits:
             rows.append((f"frame:{pid}", "fits_size", f"size:{traits['size']['value']}", 1.0, "build", 1, now))
     for cid, face in con.execute("SELECT customer_id,face_shape FROM customers"):

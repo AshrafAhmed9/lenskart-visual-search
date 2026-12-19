@@ -21,17 +21,17 @@ from pathlib import Path
 
 from app import pixels
 from app.llm import (LLM, BadJSONError, LLMError, MissingKeyError, SpendCapError,
-                     image_part, load_key)
+                     image_part, load_key, make_llm, tagger_model)
 
-MODEL = "gpt-6-luna"
-PROMPT_VERSION = "v1"
+MODEL = tagger_model()
+PROMPT_VERSION = "v2"
 DEFAULT_DB = "data/app.db"
 
 ENUMS = {
     "transparency": ["opaque", "translucent", "transparent", "mixed"],
     "colour": ["black", "grey", "silver", "gunmetal", "white", "clear", "brown", "tortoise", "gold",
                "orange", "yellow", "red", "pink", "purple", "blue", "green", "multi"],
-    "finish": ["glossy", "matte", "metallic", "gradient", "patterned", "other"],
+    "finish": ["glossy", "matte", "metallic", "glitter", "textured", "gradient", "patterned", "other"],
     "bridge": ["keyhole", "saddle", "nose_pads", "other"],
     "rim": ["full", "half", "rimless"],
     "thickness": ["thin", "medium", "thick"],
@@ -39,7 +39,15 @@ ENUMS = {
 ENUMS["secondary_colour"] = ["none"] + ENUMS["colour"]
 SHAPES = ["rectangle", "square", "round", "oval", "cat_eye", "geometric", "aviator", "browline"]
 CATEGORICAL = ["transparency", "colour", "secondary_colour", "finish", "bridge", "rim", "thickness"]
-TRAITS = CATEGORICAL + ["pastel", "shape"]
+STYLES = ["bold", "minimal", "classic", "retro", "playful", "sporty", "elegant", "statement", "professional"]
+OCCASIONS = ["party", "office", "everyday", "wedding", "travel", "sport", "formal"]
+DECORATION = ["none", "studs", "pattern", "gradient", "other"]
+PHOTO_KINDS = ["frame_alone", "worn_by_person", "exact_side_view", "no_frame_visible"]
+ITEM_TYPES = ["frame", "sunglasses", "lens_case", "accessory", "other"]
+NOT_FRAMES = ("lens_case", "accessory", "other")
+LISTS = {"style": STYLES, "occasion": OCCASIONS}
+MAX_LIST = 3
+TRAITS = CATEGORICAL + ["pastel", "shape", "decoration", "item_type"] + list(LISTS)
 
 # Colour families that pixels cannot tell apart; used only for the cross-check.
 COLOUR_GROUPS = [{"gold", "yellow", "orange", "brown", "tortoise"}, {"clear", "white", "grey", "silver", "gunmetal"},
@@ -51,11 +59,22 @@ def _cat(values):
             "properties": {"value": {"type": "string", "enum": values}, "confidence": {"type": "number"}}}
 
 
+def _list(values):
+    return {"type": "object", "additionalProperties": False, "required": ["values", "confidence"],
+            "properties": {"values": {"type": "array", "items": {"type": "string", "enum": values}},
+                           "confidence": {"type": "number"}}}
+
+
 SCHEMA = {
     "type": "object", "additionalProperties": False,
-    "required": CATEGORICAL[:2] + ["pastel", "shape"] + CATEGORICAL[2:],
+    "required": CATEGORICAL[:2] + ["pastel", "shape"] + CATEGORICAL[2:] + ["decoration", "style", "occasion",
+                                                                            "photo_kind", "item_type"],
     "properties": {
         **{t: _cat(ENUMS[t]) for t in CATEGORICAL},
+        "decoration": _cat(DECORATION),
+        "style": _list(STYLES), "occasion": _list(OCCASIONS),
+        "photo_kind": {"type": "string", "enum": PHOTO_KINDS},
+        "item_type": _cat(ITEM_TYPES),
         "pastel": {"type": "object", "additionalProperties": False, "required": ["value", "confidence"],
                    "properties": {"value": {"type": "number"}, "confidence": {"type": "number"}}},
         "shape": {"type": "object", "additionalProperties": False, "required": ["weights", "confidence"],
@@ -80,8 +99,18 @@ USER_TAIL = (
     "transparent = clear like glass, mixed = parts clear and parts opaque); main colour of the frame and the "
     "secondary colour ('none' if there isn't one); pastel from 0 (not pastel) to 1 (clearly pastel: light, soft, "
     "low saturation; grey, white and black are not pastel); finish; shape as weights over the eight shapes that "
-    "sum to 1 (blend them for in-between shapes); bridge type; rim type; thickness of the front rim."
+    "sum to 1 (blend them for in-between shapes); bridge type; rim type; thickness of the front rim; "
+    "decoration (none, studs, pattern, gradient, other: anything added to the plain frame); finish may also be "
+    "glitter or textured. style: up to 3 of the listed words that this frame's look suggests, occasion: up to 3 "
+    "of the listed occasions it would suit. Both are opinions from the picture alone, each with a confidence, "
+    "and may be empty lists. photo_kind: frame_alone (the normal case: a pair of glasses on a plain background, seen from the front or "
+    "at an angle), worn_by_person (a person is wearing it), exact_side_view (glasses seen exactly from the "
+    "side, one arm only), no_frame_visible (the photo has no glasses at all, only a case, cloth or box). item_type: what the product in the photo is: frame (eyeglasses), sunglasses, "
+    "lens_case, accessory (cloth, box, cleaner) or other. For worn say nothing else about the person; judge the frame only."
 )
+USER_TAIL = USER_TAIL.replace("transparency of the frame material (", "transparency of the frame material itself, not "
+                              "the lenses: wire, metal and rimless frames with clear lenses are opaque unless the "
+                              "frame material is see-through (")
 
 SCHEMA_DDL = """
 CREATE TABLE IF NOT EXISTS tags (
@@ -124,6 +153,25 @@ def validate_view(obj):
             return None
         tot = sum(w.values())
         out["shape"] = {"weights": {s: round(w[s] / tot, 4) for s in SHAPES}, "confidence": sc}
+        if "decoration" in obj:  # absent in answers from before prompt v2
+            d, dc = obj["decoration"]["value"], _clip(obj["decoration"]["confidence"])
+            if d not in DECORATION or dc is None:
+                return None
+            out["decoration"] = {"value": d, "confidence": dc}
+        for t, allowed in LISTS.items():
+            if t in obj:
+                vals = [v for v in dict.fromkeys(obj[t]["values"]) if v in allowed][:MAX_LIST]
+                c = _clip(obj[t]["confidence"])
+                if c is None:
+                    return None
+                out[t] = {"values": vals, "confidence": c}
+        if "item_type" in obj:
+            it, ic = obj["item_type"]["value"], _clip(obj["item_type"]["confidence"])
+            if it not in ITEM_TYPES or ic is None:
+                return None
+            out["item_type"] = {"value": it, "confidence": ic}
+        k = obj.get("photo_kind")
+        out["photo_kind"] = k if k in PHOTO_KINDS else "frame_alone"
         return out
     except (KeyError, TypeError):
         return None
@@ -209,13 +257,46 @@ def merge_shape(front, side, lens_ratio=None):
     return top, w, round(conf * 0.5, 3), True, "views_disagree"
 
 
+WORN_FACTOR = 0.85
+
+
+def merge_lists(trait, front, side):
+    """Style / occasion: a value's score is the mean confidence of the views naming it, x0.7 when only one
+    view does. Keeps up to 3 with score >= 0.3. Opinions, so confidence is capped at 0.8."""
+    views = [v for v in (front, side) if v]
+    if not views:
+        return None, 0.0, "no_view"
+    score = {}
+    for v in views:
+        for x in v["values"]:
+            score.setdefault(x, []).append(v["confidence"])
+    ranked = sorted(((sum(c) / len(c) * (1.0 if len(c) == len(views) else 0.7), x) for x, c in score.items()),
+                    reverse=True)
+    keep = [(sc, x) for sc, x in ranked if sc >= 0.3][:MAX_LIST]
+    if not keep:
+        return "", 0.0, "none_named"
+    return ",".join(x for _, x in keep), round(min(0.8, sum(sc for sc, _ in keep) / len(keep)), 3), \
+        "views_agree" if len(views) == 2 else "single_view"
+
+
 def merge_frame(front, side, pix_front, pix_side=None):
-    """Return {trait: dict(value, confidence, source, needs_review, evidence)}."""
+    """Return {trait: dict(value, confidence, source, needs_review, evidence)}.
+    If the second view is a worn or pure side-profile photo, shape and transparency come from the product-only front photo
+    with confidence x0.85 and no disagreement penalty: a worn view cannot show them reliably."""
     out = {}
+    kind = (side or {}).get("photo_kind", "frame_alone")
+    if side and kind == "no_frame_visible":  # a case or cloth: no frame to read, so this is a front-only frame
+        side, kind = None, "no_frame_visible"
+    worn = bool(front and side and kind in ("worn_by_person", "exact_side_view"))
+    side_full = side
+    if worn:
+        side = {k: v for k, v in side.items() if k not in ("transparency", "shape")}
     fam = pix_front.get("colour_family") if pix_front and pix_front.get("ok") else None
     for t in CATEGORICAL:
         a, b = (front or {}).get(t), (side or {}).get(t)
         v, c, r, note = merge_categorical(t, a, b, fam if t == "colour" else None)
+        if worn and t == "transparency" and a:
+            v, c, r, note = a["value"], round(min(a["confidence"], 0.9) * WORN_FACTOR, 3), False, "front_only_side_view_limited"
         ev = {"front": a, "side": b, "rule": note}
         if t == "colour":
             ev["pixels"] = _pix_summary(pix_front, pix_side)
@@ -227,10 +308,33 @@ def merge_frame(front, side, pix_front, pix_side=None):
                                    "pixels": _pix_summary(pix_front, pix_side), "rule": note})
     top, w, c, r, note = merge_shape((front or {}).get("shape"), (side or {}).get("shape"),
                                      (pix_front or {}).get("lens_ratio"))
+    if worn and (front or {}).get("shape"):
+        top, w, c, r, note = merge_shape(front["shape"], None)
+        c, note = round(c * WORN_FACTOR, 3), "front_only_side_view_limited"
     out["shape"] = dict(value=top, confidence=c, needs_review=r, source="vision_two_view" if front and side else "vision_single_view",
                         evidence={"front": (front or {}).get("shape"), "side": (side or {}).get("shape"),
                                   "merged_weights": w, "lens_ratio": (pix_front or {}).get("lens_ratio"),
                                   "rule": note})
+    if (front or {}).get("decoration") or (side or {}).get("decoration"):
+        a, b = (front or {}).get("decoration"), (side or {}).get("decoration")
+        v, c, r, note = merge_categorical("decoration", a, b)
+        out["decoration"] = dict(value=v, confidence=c, needs_review=False, source="vision_two_view" if a and b
+                                 else "vision_single_view", evidence={"front": a, "side": b, "rule": note})
+    if (front or {}).get("item_type"):  # what the product is comes from the front photo only
+        a = front["item_type"]
+        out["item_type"] = dict(value=a["value"], confidence=a["confidence"],
+                                needs_review=a["value"] in NOT_FRAMES, source="vision_single_view",
+                                evidence={"front": a, "rule": "front_only"})
+    for t in LISTS:
+        a, b = (front or {}).get(t), (side_full or {}).get(t)
+        if a is None and b is None:
+            continue
+        v, c, note = merge_lists(t, a, b)
+        out[t] = dict(value=v, confidence=c, needs_review=False, source="vision_opinion",
+                      evidence={"front": a, "side": b, "rule": note, "opinion": True})
+    if worn or kind == "no_frame_visible":
+        for t in out.values():
+            t["evidence"]["side_photo_kind"] = kind
     if pix_front and not pix_front.get("ok", True):
         for t in ("colour", "pastel"):
             out[t]["evidence"]["pixel_quality"] = pix_front.get("quality")

@@ -59,11 +59,50 @@ TOK = re.compile(r"[a-z0-9]+")
 def _named_colours(name):
     """Canonical colour words explicitly present in a product name."""
     found = set()
-    for word in TOK.findall(str(name or "").lower()):
+    words = TOK.findall(str(name or "").lower())
+    for i, word in enumerate(words):
+        # A named lens tint is not frame colour. Keep it out of the frame-level
+        # avoid set unless the catalogue or secondary-frame tag also supports it.
+        if "lens" in words[i + 1:i + 3]:
+            continue
         value = PARSE_COLOURS.get(word)
         if value:
             found.add(graph.norm_catalogue("colour", value))
     return found
+
+
+def all_colour_values(row, traits):
+    """Conservative frame colours for an explicit avoid filter, including secondary hues."""
+    colours = _named_colours(row.get("name"))
+    try:
+        colours.update(graph.norm_catalogue("colour", x)
+                       for x in json.loads(row.get("colors") or "[]"))
+    except (TypeError, ValueError):
+        pass
+    colour = traits.get("colour") or {}
+    primary = graph.norm_catalogue("colour", colour.get("value"))
+    if primary:
+        colours.add(primary)
+    secondary = trusted_secondary_colour(traits)
+    if secondary:
+        colours.add(secondary)
+    return colours - {None, "other"}
+
+
+def trusted_secondary_colour(traits):
+    """Secondary frame hue from a correction or a confident photo tag."""
+    secondary = traits.get("secondary_colour") or {}
+    value = graph.norm_catalogue("colour", secondary.get("value"))
+    source = secondary.get("source")
+    try:
+        confidence = float(secondary.get("confidence") or 0)
+    except (TypeError, ValueError):
+        confidence = 0.0
+    if value in {None, "none", "other", "multi"}:
+        return None
+    if source == "correction" or (source == "photo" and confidence >= 0.75):
+        return value
+    return None
 
 
 def disputed_colour_values(row, traits):
@@ -149,7 +188,7 @@ class Index:
                 colours |= {main}
             else:
                 colours = {main} if main else set()
-            all_colours = set(colours)
+            all_colours = all_colour_values(r, t)
 
             # An unresolved main colour must not be exact or a close match. Other
             # catalogue colours remain searchable, preserving genuine multi-colour cases.

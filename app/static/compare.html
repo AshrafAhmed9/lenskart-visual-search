@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#101b2d">
+<title>Search comparison · Lenskart reviewer</title>
+<link rel="icon" href="data:,">
+<style>
+:root{color-scheme:light;--ink:#172238;--navy:#122847;--teal:#147e7b;--muted:#667387;--line:#dce2e8;--paper:#f6f7f8;--white:#fff;--amber:#a86614;--soft-amber:#fff5e6}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.45 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+a{color:var(--navy)}
+button,input{font:inherit}
+button{cursor:pointer}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid #31a8a1;outline-offset:2px}
+.top{background:var(--navy);color:#f5f8fc;padding:18px 24px}
+.top-inner{max-width:1480px;margin:auto;display:flex;align-items:center;justify-content:space-between;gap:18px}
+.brand{display:flex;align-items:center;gap:12px;min-width:0}.mark{width:40px;height:26px;flex:none}
+.brand b{display:block;font-size:16px;letter-spacing:.03em}.brand span{display:block;color:#b9c7d8;font-size:12px}
+.top nav{display:flex;gap:16px;align-items:center}.top nav a{color:#d9e7f7;text-decoration:none;font-size:14px}
+main{max-width:1480px;margin:0 auto;padding:24px}
+.eyebrow{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--teal);font-weight:750}
+h1{font:600 clamp(28px,4vw,42px)/1.12 Georgia,"Times New Roman",serif;margin:5px 0 8px;color:var(--navy);text-wrap:balance}
+.lede{max-width:760px;color:#4e5b6c;margin:0 0 18px}
+.context{border-left:3px solid #79a9a5;background:#eef5f4;padding:10px 13px;margin:0 0 20px;color:#425a60;font-size:13px;max-width:980px}
+.search{background:var(--white);border:1px solid var(--line);border-radius:12px;padding:14px;box-shadow:0 3px 14px #14253b0a}
+.search label{display:block;font-size:13px;color:var(--muted);font-weight:650;margin:0 0 6px}
+.search-row{display:flex;gap:9px}
+.search input{flex:1;min-width:0;border:1px solid #aeb8c4;border-radius:8px;padding:12px 14px;font-size:17px;color:var(--ink)}
+.search button{background:var(--teal);border:0;color:#fff;border-radius:8px;padding:11px 18px;font-weight:700}
+.search button:hover{background:#0e6967}.search button:disabled{opacity:.6;cursor:wait}
+.help{font-size:12px;color:var(--muted);margin:7px 1px 0}
+.examples{display:flex;flex-wrap:wrap;gap:7px;margin:11px 0 0}
+.examples button{border:1px solid #d3dbe2;background:#f7f9fa;color:#2d455c;border-radius:16px;padding:5px 10px;font-size:12px}
+.examples button:hover{background:#e9f2f1;border-color:#9abfbc}
+#status{min-height:25px;margin:12px 2px 8px;color:#425269;font-size:13px}#status.error{color:#a13636}
+.context-note{margin:0 0 12px;color:#697688;font-size:12px}
+.columns{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;align-items:start}
+.method{background:var(--white);border:1px solid var(--line);border-radius:12px;overflow:hidden;min-width:0}
+.method-head{padding:13px 15px 11px;border-bottom:1px solid var(--line);background:#fbfcfc}
+.method-head .method-type{color:var(--teal);font-size:10px;font-weight:800;letter-spacing:.12em;text-transform:uppercase}
+.method-head h2{font-size:17px;line-height:1.2;color:var(--navy);margin:3px 0 7px}
+.metric{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--muted)}
+.metric strong{font-variant-numeric:tabular-nums;color:#324259}
+.trace{font-size:11px;font-weight:650;white-space:nowrap}
+.results{padding:8px 10px}
+.result{display:grid;grid-template-columns:100px minmax(0,1fr);gap:10px;padding:10px 4px;border-bottom:1px solid #edf0f2;min-width:0}
+.result:last-child{border-bottom:0}
+.photo{width:100px;height:92px;background:#fff;border:1px solid #edf0f2;display:flex;align-items:center;justify-content:center;overflow:hidden}
+.photo img{width:100%;height:100%;object-fit:contain;background:#fff}
+.photo .missing{color:#758294;font-size:11px;text-align:center;padding:8px}
+.details{min-width:0}
+.details h3{margin:2px 0 5px;font-size:13px;line-height:1.3;color:#1e2c40;overflow-wrap:anywhere}
+.price{font-weight:750;color:var(--navy);font-size:13px;font-variant-numeric:tabular-nums}
+.status{display:inline-block;margin-top:5px;font-size:10px;line-height:1.3;padding:3px 7px;border-radius:10px;background:#e6f3ef;color:#23634f;font-weight:750}
+.status.close{background:var(--soft-amber);color:#85500f}
+.status.unknown{background:#edf0f3;color:#526173}
+.empty{padding:25px 12px;color:#6d7989;text-align:center;font-size:13px}
+.skeleton{height:112px;margin:8px 4px;border-bottom:1px solid #edf0f2}
+.foot{color:#718093;font-size:11px;margin:12px 2px 0}
+@media(max-width:950px){main{padding:18px}.columns{grid-template-columns:1fr 1fr}.method:last-child{grid-column:1/-1}.method:last-child .results{display:grid;grid-template-columns:1fr 1fr}.method:last-child .result{border-right:1px solid #edf0f2}.method:last-child .result:nth-child(2n){border-right:0}}
+@media(max-width:620px){.top{padding:14px 16px}.top-inner{align-items:flex-start}.top nav{flex-direction:column;align-items:flex-end;gap:4px}.brand span{display:none}main{padding:16px 12px}.search-row{flex-direction:column}.search button{width:100%}.columns{grid-template-columns:1fr}.method:last-child{grid-column:auto}.method:last-child .results{display:block}.method:last-child .result{border-right:0}.result{grid-template-columns:88px minmax(0,1fr);gap:9px}.photo{width:88px;height:82px}.context{font-size:12px}}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+<header class="top"><div class="top-inner">
+<a class="brand" href="/control" aria-label="Back to control room">
+<svg class="mark" viewBox="0 0 80 48" role="img" aria-label="Lenskart glasses mark"><path d="M7 18h10l4 19c1 5 5 7 12 7s11-3 13-9l4-17h10l4 17c1 6 5 9 12 9s11-3 12-8l3-18h8" fill="none" stroke="#64c7bd" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 18h23m26 0h25M45 18l4 0" fill="none" stroke="#e7f2f5" stroke-width="3" stroke-linecap="round"/></svg>
+<span><b>LENSKART · REVIEWER</b><span>Search quality, side by side</span></span></a>
+<nav><a href="/control">Control room</a><a href="/">Shopper view</a></nav>
+</div></header>
+<main>
+<div class="eyebrow">Live catalogue comparison</div>
+<h1>Three ways to find the same frames</h1>
+<p class="lede">Run one request through the catalogue filter, keyword search and shopper search. Compare the products each method returns and the time it took.</p>
+<p class="context">Earlier, a red search surfaced pink frames as exact matches. Use the live catalogue below to check what each method returns now. This example is context, not a score.</p>
+<form class="search" id="form">
+<label for="query">Search request</label>
+<div class="search-row"><input id="query" name="query" autocomplete="off" value="soft pastel frames, not black" maxlength="500"><button id="submit" type="submit">Compare results</button></div>
+<p class="help">The same wording is sent to all 3 methods. “Exact” and “Close” appear only where the shopper search runs its second check.</p>
+<div class="examples" aria-label="Example searches"><button type="button" data-example="soft pastel frames, not black">Soft pastel, not black</button><button type="button" data-example="red cat eye frames">Red cat eye frames</button><button type="button" data-example="thin metal, small face">Thin metal, small face</button></div>
+</form>
+<div id="status" role="status" aria-live="polite">Ready. Run a comparison to see current catalogue results.</div>
+<p class="context-note">All lists use the same catalogue and request. Filter and keyword results are not verified against every phrase condition; the shopper results show the second-check status.</p>
+<section class="columns" aria-label="Search method results">
+<article class="method" aria-labelledby="filterTitle"><div class="method-head"><div class="method-type">Method 01</div><h2 id="filterTitle">Catalogue filter</h2><div class="metric"><span>Ordinary catalogue match</span><strong id="filterMetric">—</strong></div></div><div class="results" id="filterResults"><div class="empty">Results appear here after comparison.</div></div></article>
+<article class="method" aria-labelledby="keywordTitle"><div class="method-head"><div class="method-type">Method 02</div><h2 id="keywordTitle">Keyword search</h2><div class="metric"><span>Words in product details</span><strong id="keywordMetric">—</strong></div></div><div class="results" id="keywordResults"><div class="empty">Results appear here after comparison.</div></div></article>
+<article class="method" aria-labelledby="oursTitle"><div class="method-head"><div class="method-type">Method 03</div><h2 id="oursTitle">Shopper search</h2><div class="metric"><span><span id="oursCounts">Second-check results</span><a class="trace" id="trace" href="#" hidden>Open trace ↗</a></span><strong id="oursMetric">—</strong></div></div><div class="results" id="oursResults"><div class="empty">Results appear here after comparison.</div></div></article>
+</section>
+<p class="foot">Reviewer view. No labels are shown to shoppers, and no product tags are changed by this comparison.</p>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const rupees=n=>Number.isFinite(Number(n))?"₹"+new Intl.NumberFormat("en-IN",{maximumFractionDigits:0}).format(Number(n)):"Price unavailable";
+function card(x,method){
+ const photo=x.photo?'<img loading="lazy" width="100" height="92" src="'+esc(x.photo)+'" alt="'+esc(x.name||"Frame photo")+'" onerror="this.replaceWith(Object.assign(document.createElement(\'div\'),{className:\'missing\',textContent:\'Photo unavailable\'}))">':'<div class="missing">Photo unavailable</div>';
+ let status="";
+ if(method==="ours"){
+   status=x.exact?'<span class="status">Exact · second check passed</span>':x.close_match?'<span class="status close">Close · condition differs</span>':'<span class="status unknown">Not classed exact or close</span>';
+ }else status='<span class="status unknown">'+(method==="filter"?"Catalogue result":"Keyword result")+'</span>';
+ return '<article class="result"><div class="photo">'+photo+'</div><div class="details"><h3>'+esc(x.name||"Unnamed frame")+'</h3><div class="price">'+rupees(x.price)+'</div>'+status+'</div></article>';
+}
+function render(key,data,method){
+ const list=data?.results||[];
+ $(key+"Results").innerHTML=list.length?list.slice(0,5).map(x=>card(x,method)).join():'<div class="empty">'+esc(data?.message||"No results for this request.")+'</div>';
+ $(key+"Metric").textContent=Number.isFinite(Number(data?.duration_ms))?Number(data.duration_ms).toFixed(1)+" ms":"—";
+}
+$("form").onsubmit=async e=>{
+ e.preventDefault();const text=$("query").value.trim();if(!text){$("status").textContent="Enter a search request first.";$("status").className="error";$("query").focus();return}
+ $("status").className="";$("status").textContent="Searching all 3 methods…";$("submit").disabled=true;
+ ["filter","keyword","ours"].forEach(k=>{$(k+"Results").innerHTML='<div class="skeleton" aria-hidden="true"></div>'.repeat(5);$(k+"Metric").textContent="…"});
+ $("trace").hidden=true;$("oursCounts").textContent="Second-check results";
+ try{
+  const res=await fetch("/control/api/compare",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text})});
+  const data=await res.json();if(!res.ok)throw new Error(data.detail||"Comparison could not be completed.");
+  render("filter",data.filter,"filter");render("keyword",data.keyword,"keyword");render("ours",data.ours,"ours");
+  $("oursCounts").textContent=(data.ours?.exact_count??0)+" exact · "+(data.ours?.close_match_count??0)+" close";
+  if(data.ours?.trace_url){$("trace").href=data.ours.trace_url;$("trace").hidden=false}
+  $("status").textContent="Compared “"+text+"” across all 3 methods.";
+ }catch(err){
+  ["filter","keyword","ours"].forEach(k=>{$(k+"Results").innerHTML='<div class="empty">Could not load results. Try again.</div>';$(k+"Metric").textContent="—"});
+  $("status").className="error";$("status").textContent=(err.message||"Comparison failed.")+" Check your reviewer session and try again.";
+ }finally{$("submit").disabled=false}
+};
+document.querySelectorAll("[data-example]").forEach(b=>b.onclick=()=>{$("query").value=b.dataset.example;$("query").focus()});
+</script>
+</body>
+</html>

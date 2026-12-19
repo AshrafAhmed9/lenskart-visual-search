@@ -271,8 +271,15 @@ class Engine:
             conds = must + prefer
             cards = [self._card(f, comp_by[f["product_id"]], conds, face, size, rxv, vis, close_why.get(f["product_id"]))
                      for f in kept]
+            if relaxed:
+                relaxed_cond = {"field": relaxed["field"], "values": relaxed["values"]}
+                for card in cards:
+                    card["close_match"] = True
+                    difference = self._differs(ix.frame(ix.pos[card["product_id"]]), relaxed_cond)
+                    if difference:
+                        card["why"].append("Closest: " + difference)
             no_match = not exact_n or relaxed is not None
-            base["exact_count"] = exact_n
+            base["exact_count"] = 0 if relaxed is not None else exact_n
             self._note_dead_end(con, run_id, text, wishes, p, no_match, relaxed, unavailable, size, trace_on,
                                 request={"text": text, "shopper_id": shopper_id, "face_shape": face_shape,
                                          "size": size, "rx": rx})
